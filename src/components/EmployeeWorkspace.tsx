@@ -248,7 +248,7 @@ export function EmployeeWorkspace({
               NK
             </div>
             <span className="font-display font-bold text-lg text-slate-100 whitespace-nowrap">
-              NusaKerja
+              Tangcity Mall
             </span>
           </div>
 
