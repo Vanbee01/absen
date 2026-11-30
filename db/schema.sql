@@ -151,13 +151,16 @@ CREATE TABLE IF NOT EXISTS notifications (
   created_at TEXT NOT NULL
 );
 
--- Jejak audit penghapusan karyawan. Sengaja TANPA foreign key ke employees agar tetap
+-- Jejak audit + tombstone penghapusan karyawan. deleted_email/deleted_uid dipakai untuk mencegah
+-- Google Sign-In membuat ulang akun yang sudah dihapus secara otomatis. Sengaja TANPA foreign key ke employees agar tetap
 -- ada setelah karyawan dihapus. Hanya menyimpan NIK, nama, dan jumlah data yang dihapus.
 CREATE TABLE IF NOT EXISTS employee_deletion_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   deleted_employee_id INTEGER NOT NULL,
   deleted_nik TEXT NOT NULL,
   deleted_name TEXT NOT NULL,
+  deleted_email TEXT,
+  deleted_uid TEXT,
   deleted_by_employee_id INTEGER NOT NULL,
   deleted_by_name TEXT NOT NULL,
   attendance_count INTEGER NOT NULL DEFAULT 0,

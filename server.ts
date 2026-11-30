@@ -15,6 +15,7 @@ import {
   verifyPassword,
 } from './src/server/auth.ts';
 import { getDb, getJakartaNow } from './src/server/database.ts';
+import { resolveGoogleSignIn } from './src/server/google-identity.ts';
 import {
   deleteEmployeePermanently,
   EmployeeDeletionError,
@@ -433,56 +434,20 @@ async function startServer() {
       if (!email || !decoded.email_verified) {
         return res.status(403).json({ error: 'Akun Google harus memiliki email terverifikasi.' });
       }
-      const db = getDb();
-      let row = db
-        .prepare('SELECT * FROM employees WHERE LOWER(email) = ? AND is_active = 1 LIMIT 1')
-        .get(email) as Record<string, unknown> | undefined;
-
-      if (!row && email === 'wdinsapt@gmail.com') {
-        row = db
-          .prepare("SELECT * FROM employees WHERE role = 'admin' AND is_active = 1 ORDER BY id ASC LIMIT 1")
-          .get() as Record<string, unknown> | undefined;
+      const settings = getSettingsFromDb();
+      const resolution = resolveGoogleSignIn(getDb(), {
+        email,
+        uid: decoded.uid,
+        name: decoded.name,
+        randomPasswordHash: hashPassword(Math.random().toString(36) + Date.now()),
+        defaultWorkingDays: settings.defaultWorkingDays,
+        payrollMode: settings.payrollMode,
+        nowIso: getJakartaNow().iso,
+      });
+      if (resolution.kind === 'blocked') {
+        return res.status(403).json({ error: resolution.message });
       }
-
-      if (!row) {
-        const now = getJakartaNow();
-        const nik = `GGL-${String(Date.now()).slice(-4)}`;
-        const randomPass = hashPassword(Math.random().toString(36) + Date.now());
-        const settings = getSettingsFromDb();
-        db.prepare(
-          `INSERT INTO employees (
-            uid, nik, full_name, email, password_hash, role, division, position,
-            shift_name, shift_start, shift_end, required_photo_mode,
-            salary_type, base_salary, daily_salary, allowance_transport, allowance_meal, allowance_position,
-            consent_accepted_at, is_active, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).run(
-          decoded.uid,
-          nik,
-          decoded.name || email.split('@')[0],
-          email,
-          randomPass,
-          email === 'wdinsapt@gmail.com' ? 'admin' : 'employee',
-          'Umum',
-          'Staf',
-          'Reguler Pagi',
-          '08:00',
-          '17:00',
-          'selfie',
-          settings.payrollMode,
-          5500000,
-          deriveDailySalary(5500000, settings.defaultWorkingDays),
-          500000,
-          500000,
-          0,
-          null,
-          1,
-          now.iso,
-        );
-        row = db
-          .prepare('SELECT * FROM employees WHERE LOWER(email) = ? LIMIT 1')
-          .get(email) as Record<string, unknown>;
-      }
+      const row = resolution.row;
 
       const profile = mapEmployeeRow(row);
       const token = signJwt({
@@ -491,7 +456,6 @@ async function startServer() {
         email: profile.email,
         role: profile.role,
       });
-      const settings = getSettingsFromDb();
       return res.json({
         token,
         user: profile,

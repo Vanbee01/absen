@@ -7,6 +7,7 @@ export interface EmployeeDeletionImpact {
     nik: string;
     fullName: string;
     email: string;
+    uid: string;
     role: 'admin' | 'employee';
   };
   attendanceCount: number;
@@ -65,13 +66,14 @@ export function getEmployeeDeletionImpact(
   employeeId: number,
 ): EmployeeDeletionImpact | null {
   const emp = db
-    .prepare('SELECT id, nik, full_name, email, role FROM employees WHERE id = ?')
+    .prepare('SELECT id, nik, full_name, email, uid, role FROM employees WHERE id = ?')
     .get(employeeId) as
     | {
         id: number;
         nik: string;
         full_name: string;
         email: string;
+        uid: string;
         role: 'admin' | 'employee';
       }
     | undefined;
@@ -83,6 +85,7 @@ export function getEmployeeDeletionImpact(
       nik: emp.nik,
       fullName: emp.full_name,
       email: emp.email,
+      uid: emp.uid,
       role: emp.role,
     },
     attendanceCount: count(
@@ -216,13 +219,15 @@ export function deleteEmployeePermanently(
 
     db.prepare(
       `INSERT INTO employee_deletion_log (
-        deleted_employee_id, deleted_nik, deleted_name, deleted_by_employee_id, deleted_by_name,
+        deleted_employee_id, deleted_nik, deleted_name, deleted_email, deleted_uid, deleted_by_employee_id, deleted_by_name,
         attendance_count, leave_count, payslip_count, notification_count, deleted_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       employeeId,
       impact.employee.nik,
       impact.employee.fullName,
+      impact.employee.email.trim().toLowerCase(),
+      impact.employee.uid,
       actorId,
       actorName,
       impact.attendanceCount,

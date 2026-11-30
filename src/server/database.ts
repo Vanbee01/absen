@@ -63,6 +63,9 @@ function ensureColumn(
 }
 
 function ensureSchemaMigrations(db: DatabaseSync): void {
+  // Tombstone penghapusan karyawan: tabel lama (jika ada) belum punya email/uid.
+  ensureColumn(db, 'employee_deletion_log', 'deleted_email', 'TEXT');
+  ensureColumn(db, 'employee_deletion_log', 'deleted_uid', 'TEXT');
   ensureColumn(
     db,
     'employees',

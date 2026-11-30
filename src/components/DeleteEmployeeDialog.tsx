@@ -162,8 +162,12 @@ export function DeleteEmployeeDialog({
               <p className="text-slate-400 text-xs font-medium pt-2">Yang dipertahankan:</p>
               <ul className="space-y-1.5 text-slate-300 text-xs list-disc pl-4">
                 <li>
-                  Satu catatan audit berisi NIK, nama, waktu, admin yang menghapus, dan jumlah
-                  data yang dihapus.
+                  Satu catatan audit berisi NIK, nama, email, waktu, admin yang menghapus, dan
+                  jumlah data yang dihapus.
+                </li>
+                <li>
+                  Email ini tidak bisa dibuat ulang otomatis lewat Google Sign-In. Untuk
+                  mempekerjakan kembali, daftarkan lewat Tambah Karyawan.
                 </li>
                 {impact.reviewedLeaveCount > 0 && (
                   <li>
