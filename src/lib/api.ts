@@ -149,6 +149,10 @@ export async function fetchAttendanceRecords(params: {
   return apiRequest(`/api/attendance${query ? `?${query}` : ''}`);
 }
 
+export async function deleteAttendanceRecord(id: number): Promise<{ ok: boolean; id: number }> {
+  return apiRequest(`/api/attendance/${id}`, { method: 'DELETE' });
+}
+
 export async function verifyAttendanceRecord(
   id: number,
   verificationStatus: 'Disetujui' | 'Ditolak',
@@ -176,6 +180,10 @@ export async function submitLeaveRequest(payload: {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+export async function deleteLeaveRequest(id: number): Promise<{ ok: boolean; id: number }> {
+  return apiRequest(`/api/leaves/${id}`, { method: 'DELETE' });
 }
 
 export async function reviewLeaveRequest(
@@ -310,6 +318,16 @@ export async function updatePayslipComponents(
   return apiRequest(`/api/payslips/${id}`, {
     method: 'PUT',
     body: JSON.stringify(payload),
+  });
+}
+
+export async function deletePayslipRecord(
+  id: number,
+  confirmSlipNumber: string,
+): Promise<{ ok: boolean; id: number; archivedInAudit: boolean }> {
+  return apiRequest(`/api/payslips/${id}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ confirmSlipNumber }),
   });
 }
 
