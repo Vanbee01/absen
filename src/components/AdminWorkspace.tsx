@@ -405,7 +405,7 @@ export function AdminWorkspace({
               NK
             </div>
             <span className="font-display font-bold text-lg text-slate-100 whitespace-nowrap">
-              NusaKerja HRD
+              Tangcity Mall HRD
             </span>
           </div>
 
@@ -456,7 +456,7 @@ export function AdminWorkspace({
               NK
             </div>
             <span className="font-display font-semibold text-sm text-slate-100">
-              NusaKerja HRD
+              Tangcity Mall HRD
             </span>
           </div>
           <button
