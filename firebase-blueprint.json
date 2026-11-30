@@ -1,0 +1,135 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Akun administrator yang memiliki akses penuh pada sistem absensi dan penggajian.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "Employee": {
+      "title": "Employee",
+      "description": "Profil dan data kepegawaian karyawan termasuk divisi, jabatan, shift, dan gaji pokok.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nik": { "type": "string", "maxLength": 32 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["admin", "employee"] },
+        "division": { "type": "string", "maxLength": 80 },
+        "position": { "type": "string", "maxLength": 80 },
+        "shiftName": { "type": "string", "maxLength": 40 },
+        "shiftStart": { "type": "string", "maxLength": 5 },
+        "shiftEnd": { "type": "string", "maxLength": 5 },
+        "requiredPhotoMode": { "type": "string", "enum": ["selfie", "location", "any"] },
+        "salaryType": { "type": "string", "enum": ["monthly", "daily"] },
+        "baseSalary": { "type": "number" },
+        "dailySalary": { "type": "number" },
+        "consentAcceptedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "nik", "fullName", "email", "role", "division", "position", "createdAt"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Catatan absensi harian karyawan beserta metadata foto, GPS, geofence, dan status verifikasi.",
+      "type": "object",
+      "properties": {
+        "employeeUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workDate": { "type": "string", "maxLength": 10 },
+        "checkInAt": { "type": "string", "format": "date-time" },
+        "checkOutAt": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["Hadir", "Terlambat", "Izin", "Sakit", "Cuti", "Alpha"] },
+        "verificationStatus": { "type": "string", "enum": ["Menunggu", "Disetujui", "Ditolak"] },
+        "photoMode": { "type": "string", "enum": ["selfie", "location"] },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "distanceMeters": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["employeeUid", "workDate", "status", "verificationStatus", "createdAt"]
+    },
+    "LeaveRequest": {
+      "title": "LeaveRequest",
+      "description": "Pengajuan izin, sakit, atau cuti karyawan beserta status persetujuan HRD.",
+      "type": "object",
+      "properties": {
+        "employeeUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["Izin", "Sakit", "Cuti"] },
+        "startDate": { "type": "string", "maxLength": 10 },
+        "endDate": { "type": "string", "maxLength": 10 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["Menunggu", "Disetujui", "Ditolak"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["employeeUid", "type", "startDate", "endDate", "reason", "status", "createdAt"]
+    },
+    "Payslip": {
+      "title": "Payslip",
+      "description": "Slip gaji bulanan karyawan dengan status Draft atau Terbit.",
+      "type": "object",
+      "properties": {
+        "employeeUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slipNumber": { "type": "string", "maxLength": 64 },
+        "period": { "type": "string", "maxLength": 7 },
+        "status": { "type": "string", "enum": ["Draft", "Terbit"] },
+        "salaryType": { "type": "string", "enum": ["monthly", "daily"] },
+        "dailySalary": { "type": "number" },
+        "pph21Applied": { "type": "boolean" },
+        "netSalary": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["employeeUid", "slipNumber", "period", "status", "netSalary", "createdAt"]
+    },
+    "CompanySettings": {
+      "title": "CompanySettings",
+      "description": "Pengaturan perusahaan, lokasi kantor, radius geofencing, jam kerja, hari libur, dan sistem penggajian.",
+      "type": "object",
+      "properties": {
+        "companyName": { "type": "string", "maxLength": 120 },
+        "officeLat": { "type": "number" },
+        "officeLng": { "type": "number" },
+        "radiusMeters": { "type": "number" },
+        "lateToleranceMinutes": { "type": "number" },
+        "payrollMode": { "type": "string", "enum": ["monthly", "daily"] },
+        "defaultWorkingDays": { "type": "number" },
+        "pph21Enabled": { "type": "boolean" },
+        "bpjsEnabled": { "type": "boolean" },
+        "overtimeMultiplier": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyName", "officeLat", "officeLng", "radiusMeters", "lateToleranceMinutes"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Daftar UID admin terverifikasi."
+    },
+    "/employees/{employeeUid}": {
+      "schema": { "$ref": "#/entities/Employee" },
+      "description": "Profil karyawan terisolasi per pemilik atau admin."
+    },
+    "/attendance/{recordId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Catatan absensi karyawan."
+    },
+    "/leave_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/LeaveRequest" },
+      "description": "Pengajuan izin, sakit, atau cuti karyawan."
+    },
+    "/payslips/{payslipId}": {
+      "schema": { "$ref": "#/entities/Payslip" },
+      "description": "Dokumen slip gaji bulanan."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/CompanySettings" },
+      "description": "Pengaturan sistem perusahaan."
+    }
+  }
+}

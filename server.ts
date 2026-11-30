@@ -1,0 +1,1852 @@
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createServer as createViteServer } from 'vite';
+import { z } from 'zod';
+import {
+  checkLoginRateLimit,
+  hashPassword,
+  resetLoginRateLimit,
+  signAssetPath,
+  signJwt,
+  verifyAssetSignature,
+  verifyFirebaseIdToken,
+  verifyJwt,
+  verifyPassword,
+} from './src/server/auth.ts';
+import { getDb, getJakartaNow } from './src/server/database.ts';
+import {
+  generateAttendanceCsv,
+  generateAttendanceExcelHtml,
+  generateAttendanceReportPdfBuffer,
+  generatePayslipPdfBuffer,
+} from './src/server/pdf.ts';
+import {
+  ensureStorageDirs,
+  resolvePrivateAsset,
+  saveAttendancePhoto,
+  saveLeaveAttachment,
+} from './src/server/storage.ts';
+import {
+  calculateOvertimeMinutes,
+  calculatePayslip,
+  classifyCheckInStatus,
+  deriveDailySalary,
+  deriveMonthlySalary,
+  evaluateGeofence,
+  generateSlipNumber,
+} from './src/shared/payroll.ts';
+import type {
+  AttendanceRecord,
+  CompanySettings,
+  DashboardSummary,
+  EmployeeProfile,
+  LeaveRequestRecord,
+  NotificationRecord,
+  PayslipRecord,
+  RequiredPhotoMode,
+  SalaryType,
+  UserRole,
+} from './src/shared/types.ts';
+
+interface AuthContext {
+  employeeId: number;
+  uid: string;
+  email: string;
+  role: UserRole;
+}
+
+interface AuthedRequest extends express.Request {
+  auth?: AuthContext;
+}
+
+function mapEmployeeRow(row: Record<string, unknown>): EmployeeProfile {
+  const baseSalary = Number(row.base_salary);
+  const rawDaily = Number(row.daily_salary || 0);
+  return {
+    id: Number(row.id),
+    uid: String(row.uid),
+    nik: String(row.nik),
+    fullName: String(row.full_name),
+    email: String(row.email),
+    role: row.role as UserRole,
+    division: String(row.division),
+    position: String(row.position),
+    shiftName: String(row.shift_name),
+    shiftStart: String(row.shift_start),
+    shiftEnd: String(row.shift_end),
+    requiredPhotoMode: row.required_photo_mode as RequiredPhotoMode,
+    salaryType: (row.salary_type === 'daily' ? 'daily' : 'monthly') as SalaryType,
+    baseSalary,
+    dailySalary: rawDaily > 0 ? rawDaily : deriveDailySalary(baseSalary, 22),
+    allowanceTransport: Number(row.allowance_transport),
+    allowanceMeal: Number(row.allowance_meal),
+    allowancePosition: Number(row.allowance_position),
+    consentAcceptedAt: row.consent_accepted_at ? String(row.consent_accepted_at) : null,
+    isActive: Number(row.is_active) === 1,
+    createdAt: String(row.created_at),
+  };
+}
+
+function mapSettingsRow(row: Record<string, unknown>): CompanySettings {
+  let divisionModes: Record<string, RequiredPhotoMode> = {};
+  try {
+    divisionModes = JSON.parse(String(row.division_photo_modes || '{}'));
+  } catch {
+    divisionModes = {};
+  }
+  return {
+    companyName: String(row.company_name),
+    companyAddress: String(row.company_address),
+    workStart: String(row.work_start),
+    workEnd: String(row.work_end),
+    lateToleranceMinutes: Number(row.late_tolerance_minutes),
+    officeLat: Number(row.office_lat),
+    officeLng: Number(row.office_lng),
+    geofenceRadiusMeters: Number(row.geofence_radius_m),
+    divisionPhotoModes: divisionModes,
+    payrollMode: (row.payroll_mode === 'daily' ? 'daily' : 'monthly') as SalaryType,
+    defaultWorkingDays: Number(row.default_working_days || 22),
+    pph21Enabled: Number(row.pph21_enabled ?? 1) === 1,
+    bpjsEnabled: Number(row.bpjs_enabled ?? 1) === 1,
+    overtimeMultiplier: Number(row.overtime_multiplier ?? 1.5),
+    lateDeductionPerMinute: Number(row.late_deduction_per_minute),
+    bpjsKesRate: Number(row.bpjs_kes_rate),
+    bpjsTkRate: Number(row.bpjs_tk_rate),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapAttendanceRow(row: Record<string, unknown>): AttendanceRecord {
+  const empId = Number(row.employee_id);
+  const inPhoto = row.check_in_photo_path ? String(row.check_in_photo_path) : null;
+  const outPhoto = row.check_out_photo_path ? String(row.check_out_photo_path) : null;
+  return {
+    id: Number(row.id),
+    employeeId: empId,
+    employeeName: row.employee_name ? String(row.employee_name) : undefined,
+    employeeNik: row.employee_nik ? String(row.employee_nik) : undefined,
+    division: row.division ? String(row.division) : undefined,
+    workDate: String(row.work_date),
+    checkInAt: row.check_in_at ? String(row.check_in_at) : null,
+    checkOutAt: row.check_out_at ? String(row.check_out_at) : null,
+    status: row.status as AttendanceRecord['status'],
+    verificationStatus: row.verification_status as AttendanceRecord['verificationStatus'],
+    verificationNote: row.verification_note ? String(row.verification_note) : null,
+    photoMode: row.photo_mode ? (String(row.photo_mode) as AttendanceRecord['photoMode']) : null,
+    checkInPhotoUrl: inPhoto ? signAssetPath('photo', inPhoto, empId) : null,
+    checkOutPhotoUrl: outPhoto ? signAssetPath('photo', outPhoto, empId) : null,
+    checkInLat: row.check_in_lat !== null ? Number(row.check_in_lat) : null,
+    checkInLng: row.check_in_lng !== null ? Number(row.check_in_lng) : null,
+    checkInDistanceM: row.check_in_distance_m !== null ? Number(row.check_in_distance_m) : null,
+    checkOutLat: row.check_out_lat !== null ? Number(row.check_out_lat) : null,
+    checkOutLng: row.check_out_lng !== null ? Number(row.check_out_lng) : null,
+    checkOutDistanceM: row.check_out_distance_m !== null ? Number(row.check_out_distance_m) : null,
+    deviceInfo: row.device_info ? String(row.device_info) : null,
+    lateMinutes: Number(row.late_minutes),
+    overtimeMinutes: Number(row.overtime_minutes),
+    createdAt: String(row.created_at),
+  };
+}
+
+function mapLeaveRow(row: Record<string, unknown>): LeaveRequestRecord {
+  const empId = Number(row.employee_id);
+  const attPath = row.attachment_path ? String(row.attachment_path) : null;
+  return {
+    id: Number(row.id),
+    employeeId: empId,
+    employeeName: row.employee_name ? String(row.employee_name) : undefined,
+    employeeNik: row.employee_nik ? String(row.employee_nik) : undefined,
+    division: row.division ? String(row.division) : undefined,
+    leaveType: row.leave_type as LeaveRequestRecord['leaveType'],
+    startDate: String(row.start_date),
+    endDate: String(row.end_date),
+    reason: String(row.reason),
+    attachmentUrl: attPath ? signAssetPath('attachment', attPath, empId) : null,
+    attachmentName: row.attachment_name ? String(row.attachment_name) : null,
+    status: row.status as LeaveRequestRecord['status'],
+    reviewNote: row.review_note ? String(row.review_note) : null,
+    reviewedAt: row.reviewed_at ? String(row.reviewed_at) : null,
+    createdAt: String(row.created_at),
+  };
+}
+
+function mapPayslipRow(row: Record<string, unknown>): PayslipRecord {
+  const workingDays = Number(row.working_days || 22);
+  const baseSalary = Number(row.base_salary);
+  const rawDaily = Number(row.daily_salary || 0);
+  return {
+    id: Number(row.id),
+    employeeId: Number(row.employee_id),
+    employeeName: row.employee_name ? String(row.employee_name) : undefined,
+    employeeNik: row.employee_nik ? String(row.employee_nik) : undefined,
+    division: row.division ? String(row.division) : undefined,
+    position: row.position ? String(row.position) : undefined,
+    slipNumber: String(row.slip_number),
+    period: String(row.period),
+    status: row.status as PayslipRecord['status'],
+    salaryType: (row.salary_type === 'daily' ? 'daily' : 'monthly') as SalaryType,
+    dailySalary: rawDaily > 0 ? rawDaily : deriveDailySalary(baseSalary, workingDays),
+    pph21Applied: Number(row.pph21_applied ?? 1) === 1,
+    workingDays,
+    presentDays: Number(row.present_days),
+    lateDays: Number(row.late_days),
+    lateMinutes: Number(row.late_minutes),
+    alphaDays: Number(row.alpha_days),
+    overtimeHours: Number(row.overtime_hours),
+    baseSalary,
+    allowanceTransport: Number(row.allowance_transport),
+    allowanceMeal: Number(row.allowance_meal),
+    allowancePosition: Number(row.allowance_position),
+    overtimePay: Number(row.overtime_pay),
+    bonus: Number(row.bonus),
+    deductionLate: Number(row.deduction_late),
+    deductionAlpha: Number(row.deduction_alpha),
+    deductionBpjsKes: Number(row.deduction_bpjs_kes),
+    deductionBpjsTk: Number(row.deduction_bpjs_tk),
+    deductionPph21: Number(row.deduction_pph21),
+    deductionKasbon: Number(row.deduction_kasbon),
+    totalEarnings: Number(row.total_earnings),
+    totalDeductions: Number(row.total_deductions),
+    netSalary: Number(row.net_salary),
+    notes: row.notes ? String(row.notes) : null,
+    publishedAt: row.published_at ? String(row.published_at) : null,
+    createdAt: String(row.created_at),
+  };
+}
+
+function resolveEffectivePhotoMode(
+  emp: EmployeeProfile,
+  settings: CompanySettings,
+): RequiredPhotoMode {
+  if (emp.requiredPhotoMode && emp.requiredPhotoMode !== 'any') {
+    return emp.requiredPhotoMode;
+  }
+  const divMode = settings.divisionPhotoModes[emp.division];
+  if (divMode && divMode !== 'any') {
+    return divMode;
+  }
+  return 'any';
+}
+
+function getSettingsFromDb(): CompanySettings {
+  const db = getDb();
+  const row = db.prepare('SELECT * FROM company_settings WHERE id = 1').get() as Record<
+    string,
+    unknown
+  >;
+  return mapSettingsRow(row);
+}
+
+function getEmployeeById(id: number): EmployeeProfile | null {
+  const db = getDb();
+  const row = db
+    .prepare('SELECT * FROM employees WHERE id = ? AND is_active = 1')
+    .get(id) as Record<string, unknown> | undefined;
+  return row ? mapEmployeeRow(row) : null;
+}
+
+function queryAttendanceWithFilters(filters: {
+  employeeId?: number;
+  date?: string;
+  month?: string;
+  division?: string;
+  verificationStatus?: string;
+  search?: string;
+}): AttendanceRecord[] {
+  const db = getDb();
+  const conditions: string[] = ['1 = 1'];
+  const params: Array<string | number> = [];
+
+  if (filters.employeeId !== undefined) {
+    conditions.push('a.employee_id = ?');
+    params.push(filters.employeeId);
+  }
+  if (filters.date) {
+    conditions.push('a.work_date = ?');
+    params.push(filters.date);
+  }
+  if (filters.month) {
+    conditions.push("substr(a.work_date, 1, 7) = ?");
+    params.push(filters.month);
+  }
+  if (filters.division) {
+    conditions.push('e.division = ?');
+    params.push(filters.division);
+  }
+  if (filters.verificationStatus) {
+    conditions.push('a.verification_status = ?');
+    params.push(filters.verificationStatus);
+  }
+  if (filters.search) {
+    conditions.push('(LOWER(e.full_name) LIKE ? OR LOWER(e.nik) LIKE ?)');
+    const q = `%${filters.search.toLowerCase()}%`;
+    params.push(q, q);
+  }
+
+  const sql = `
+    SELECT a.*, e.full_name as employee_name, e.nik as employee_nik, e.division as division
+    FROM attendance_records a
+    JOIN employees e ON e.id = a.employee_id
+    WHERE ${conditions.join(' AND ')}
+    ORDER BY a.work_date DESC, a.created_at DESC
+    LIMIT 300
+  `;
+  const rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+  return rows.map(mapAttendanceRow);
+}
+
+async function startServer() {
+  ensureStorageDirs();
+  getDb();
+
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '6mb' }));
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    if (
+      req.path.startsWith('/api/') &&
+      ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)
+    ) {
+      const origin = req.headers.origin;
+      const host = req.headers['x-forwarded-host'] || req.headers.host;
+      if (origin && host) {
+        try {
+          const originHost = new URL(origin).host;
+          if (originHost !== host) {
+            return res.status(403).json({ error: 'Origin permintaan tidak diizinkan.' });
+          }
+        } catch {
+          return res.status(403).json({ error: 'Header Origin tidak valid.' });
+        }
+      }
+    }
+    next();
+  });
+
+  const requireAuth: express.RequestHandler = (req: AuthedRequest, res, next) => {
+    const authHeader = req.headers.authorization;
+    const token =
+      authHeader && authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : typeof req.query.token === 'string'
+          ? req.query.token
+          : '';
+
+    if (!token) {
+      return res.status(401).json({ error: 'Sesi autentikasi diperlukan.' });
+    }
+    const payload = verifyJwt(token);
+    if (!payload) {
+      return res.status(401).json({ error: 'Token sesi tidak valid atau sudah kedaluwarsa.' });
+    }
+    const emp = getEmployeeById(payload.sub);
+    if (!emp) {
+      return res.status(401).json({ error: 'Akun karyawan tidak ditemukan atau nonaktif.' });
+    }
+    req.auth = {
+      employeeId: emp.id,
+      uid: emp.uid,
+      email: emp.email,
+      role: emp.role,
+    };
+    next();
+  };
+
+  const requireAdmin: express.RequestHandler = (req: AuthedRequest, res, next) => {
+    if (!req.auth || req.auth.role !== 'admin') {
+      return res.status(403).json({ error: 'Akses ditolak. Hanya Admin/HRD yang diizinkan.' });
+    }
+    next();
+  };
+
+  // --- AUTH ---
+  const loginSchema = z.object({
+    identifier: z.string().min(2).max(160),
+    password: z.string().min(4).max(128),
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const ipKey = req.ip || 'unknown';
+    const rate = checkLoginRateLimit(ipKey);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Terlalu banyak percobaan masuk. Silakan coba lagi dalam ${rate.retryAfterSeconds} detik.`,
+      });
+    }
+
+    const parsed = loginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Email/NIK dan kata sandi wajib diisi.' });
+    }
+
+    const identifier = parsed.data.identifier.trim().toLowerCase();
+    const db = getDb();
+    const row = db
+      .prepare(
+        `SELECT * FROM employees
+         WHERE (LOWER(email) = ? OR LOWER(nik) = ?) AND is_active = 1
+         LIMIT 1`,
+      )
+      .get(identifier, identifier) as Record<string, unknown> | undefined;
+
+    if (!row || !verifyPassword(parsed.data.password, String(row.password_hash))) {
+      return res.status(401).json({ error: 'Email/NIK atau kata sandi salah.' });
+    }
+
+    resetLoginRateLimit(ipKey);
+    const profile = mapEmployeeRow(row);
+    const token = signJwt({
+      sub: profile.id,
+      uid: profile.uid,
+      email: profile.email,
+      role: profile.role,
+    });
+    const settings = getSettingsFromDb();
+
+    return res.json({
+      token,
+      user: profile,
+      settings,
+      effectivePhotoMode: resolveEffectivePhotoMode(profile, settings),
+    });
+  });
+
+  app.post('/api/auth/firebase', async (req, res) => {
+    const schema = z.object({ idToken: z.string().min(20) });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Token Firebase tidak valid.' });
+    }
+    try {
+      const decoded = await verifyFirebaseIdToken(parsed.data.idToken);
+      const email = (decoded.email || '').toLowerCase();
+      if (!email || !decoded.email_verified) {
+        return res.status(403).json({ error: 'Akun Google harus memiliki email terverifikasi.' });
+      }
+      const db = getDb();
+      let row = db
+        .prepare('SELECT * FROM employees WHERE LOWER(email) = ? AND is_active = 1 LIMIT 1')
+        .get(email) as Record<string, unknown> | undefined;
+
+      if (!row && email === 'wdinsapt@gmail.com') {
+        row = db
+          .prepare("SELECT * FROM employees WHERE role = 'admin' AND is_active = 1 ORDER BY id ASC LIMIT 1")
+          .get() as Record<string, unknown> | undefined;
+      }
+
+      if (!row) {
+        const now = getJakartaNow();
+        const nik = `GGL-${String(Date.now()).slice(-4)}`;
+        const randomPass = hashPassword(Math.random().toString(36) + Date.now());
+        const settings = getSettingsFromDb();
+        db.prepare(
+          `INSERT INTO employees (
+            uid, nik, full_name, email, password_hash, role, division, position,
+            shift_name, shift_start, shift_end, required_photo_mode,
+            salary_type, base_salary, daily_salary, allowance_transport, allowance_meal, allowance_position,
+            consent_accepted_at, is_active, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          decoded.uid,
+          nik,
+          decoded.name || email.split('@')[0],
+          email,
+          randomPass,
+          email === 'wdinsapt@gmail.com' ? 'admin' : 'employee',
+          'Umum',
+          'Staf',
+          'Reguler Pagi',
+          '08:00',
+          '17:00',
+          'selfie',
+          settings.payrollMode,
+          5500000,
+          deriveDailySalary(5500000, settings.defaultWorkingDays),
+          500000,
+          500000,
+          0,
+          null,
+          1,
+          now.iso,
+        );
+        row = db
+          .prepare('SELECT * FROM employees WHERE LOWER(email) = ? LIMIT 1')
+          .get(email) as Record<string, unknown>;
+      }
+
+      const profile = mapEmployeeRow(row);
+      const token = signJwt({
+        sub: profile.id,
+        uid: profile.uid,
+        email: profile.email,
+        role: profile.role,
+      });
+      const settings = getSettingsFromDb();
+      return res.json({
+        token,
+        user: profile,
+        settings,
+        effectivePhotoMode: resolveEffectivePhotoMode(profile, settings),
+      });
+    } catch {
+      return res.status(401).json({ error: 'Verifikasi Google Sign-In gagal.' });
+    }
+  });
+
+  app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
+    const profile = getEmployeeById(req.auth!.employeeId)!;
+    const settings = getSettingsFromDb();
+    const db = getDb();
+    const unread = db
+      .prepare('SELECT COUNT(*) as cnt FROM notifications WHERE employee_id = ? AND is_read = 0')
+      .get(profile.id) as { cnt: number };
+    return res.json({
+      user: profile,
+      settings,
+      effectivePhotoMode: resolveEffectivePhotoMode(profile, settings),
+      unreadNotifications: unread.cnt,
+    });
+  });
+
+  app.post('/api/auth/consent', requireAuth, (req: AuthedRequest, res) => {
+    const now = getJakartaNow();
+    const db = getDb();
+    db.prepare('UPDATE employees SET consent_accepted_at = ? WHERE id = ?').run(
+      now.iso,
+      req.auth!.employeeId,
+    );
+    return res.json({ consentAcceptedAt: now.iso });
+  });
+
+  // --- PRIVATE SIGNED ASSET ROUTES ---
+  app.get('/api/photos/:filename', (req, res) => {
+    const filename = req.params.filename;
+    const owner = Number(req.query.owner);
+    const exp = Number(req.query.exp);
+    const sig = typeof req.query.sig === 'string' ? req.query.sig : '';
+
+    if (!verifyAssetSignature('photo', filename, owner, exp, sig)) {
+      return res.status(403).json({ error: 'Akses foto tidak sah atau tautan kedaluwarsa.' });
+    }
+    const asset = resolvePrivateAsset('photo', filename);
+    if (!asset) {
+      return res.status(404).json({ error: 'Foto tidak ditemukan.' });
+    }
+    res.setHeader('Content-Type', asset.contentType);
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    return res.sendFile(asset.filePath);
+  });
+
+  app.get('/api/attachments/:filename', (req, res) => {
+    const filename = req.params.filename;
+    const owner = Number(req.query.owner);
+    const exp = Number(req.query.exp);
+    const sig = typeof req.query.sig === 'string' ? req.query.sig : '';
+
+    if (!verifyAssetSignature('attachment', filename, owner, exp, sig)) {
+      return res.status(403).json({ error: 'Akses lampiran tidak sah atau tautan kedaluwarsa.' });
+    }
+    const asset = resolvePrivateAsset('attachment', filename);
+    if (!asset) {
+      return res.status(404).json({ error: 'Lampiran tidak ditemukan.' });
+    }
+    res.setHeader('Content-Type', asset.contentType);
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    return res.sendFile(asset.filePath);
+  });
+
+  // --- ATTENDANCE (EMPLOYEE & ADMIN) ---
+  app.get('/api/attendance/today', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const now = getJakartaNow();
+    const emp = getEmployeeById(req.auth!.employeeId)!;
+    const settings = getSettingsFromDb();
+
+    const row = db
+      .prepare(
+        `SELECT a.*, e.full_name as employee_name, e.nik as employee_nik, e.division as division
+         FROM attendance_records a
+         JOIN employees e ON e.id = a.employee_id
+         WHERE a.employee_id = ? AND a.work_date = ?`,
+      )
+      .get(emp.id, now.date) as Record<string, unknown> | undefined;
+
+    const holiday = db
+      .prepare('SELECT * FROM holidays WHERE holiday_date = ?')
+      .get(now.date) as { holiday_date: string; description: string } | undefined;
+
+    return res.json({
+      serverDate: now.date,
+      serverTimeHHMM: now.hhmm,
+      serverIso: now.iso,
+      todayRecord: row ? mapAttendanceRow(row) : null,
+      effectivePhotoMode: resolveEffectivePhotoMode(emp, settings),
+      holiday: holiday ? { date: holiday.holiday_date, description: holiday.description } : null,
+      settings,
+    });
+  });
+
+  const clockPayloadSchema = z.object({
+    photoDataUrl: z.string().min(50),
+    photoMode: z.enum(['selfie', 'location']),
+    latitude: z.number().min(-90).max(90),
+    longitude: z.number().min(-180).max(180),
+    deviceInfo: z.string().max(180).optional(),
+  });
+
+  app.post('/api/attendance/check-in', requireAuth, (req: AuthedRequest, res) => {
+    const parsed = clockPayloadSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Data foto dan koordinat GPS absen masuk tidak lengkap.' });
+    }
+    const emp = getEmployeeById(req.auth!.employeeId)!;
+    if (!emp.consentAcceptedAt) {
+      return res.status(403).json({
+        error: 'Anda harus menyetujui kebijakan penggunaan data foto dan lokasi terlebih dahulu.',
+      });
+    }
+
+    const settings = getSettingsFromDb();
+    const requiredMode = resolveEffectivePhotoMode(emp, settings);
+    if (requiredMode !== 'any' && parsed.data.photoMode !== requiredMode) {
+      return res.status(400).json({
+        error: `Kebijakan divisi Anda mewajibkan foto mode ${requiredMode === 'selfie' ? 'Selfie (Kamera Depan)' : 'Lokasi Kerja (Kamera Belakang)'}.`,
+      });
+    }
+
+    const db = getDb();
+    const now = getJakartaNow();
+    const existing = db
+      .prepare('SELECT id FROM attendance_records WHERE employee_id = ? AND work_date = ?')
+      .get(emp.id, now.date);
+    if (existing) {
+      return res.status(409).json({ error: 'Anda sudah melakukan absen masuk untuk hari ini.' });
+    }
+
+    let photoFilename: string;
+    try {
+      photoFilename = saveAttendancePhoto(parsed.data.photoDataUrl);
+    } catch (err) {
+      return res.status(400).json({
+        error: err instanceof Error ? err.message : 'Foto absensi gagal diproses.',
+      });
+    }
+
+    const geo = evaluateGeofence(
+      parsed.data.latitude,
+      parsed.data.longitude,
+      settings.officeLat,
+      settings.officeLng,
+      settings.geofenceRadiusMeters,
+    );
+    const classification = classifyCheckInStatus(
+      now.hhmm,
+      emp.shiftStart,
+      settings.lateToleranceMinutes,
+    );
+
+    const verificationStatus = geo.withinRadius ? 'Disetujui' : 'Menunggu';
+    const verificationNote = geo.withinRadius
+      ? null
+      : `Di luar radius geofence kantor (${geo.distanceMeters} m > ${settings.geofenceRadiusMeters} m). Menunggu tinjauan HRD.`;
+
+    const result = db
+      .prepare(
+        `INSERT INTO attendance_records (
+          employee_id, work_date, check_in_at, status, verification_status, verification_note,
+          photo_mode, check_in_photo_path, check_in_lat, check_in_lng, check_in_distance_m,
+          device_info, late_minutes, overtime_minutes, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        emp.id,
+        now.date,
+        now.iso,
+        classification.status,
+        verificationStatus,
+        verificationNote,
+        parsed.data.photoMode,
+        photoFilename,
+        parsed.data.latitude,
+        parsed.data.longitude,
+        geo.distanceMeters,
+        (parsed.data.deviceInfo || req.headers['user-agent'] || 'Perangkat Browser').slice(0, 180),
+        classification.lateMinutes,
+        0,
+        now.iso,
+      );
+
+    const created = db
+      .prepare(
+        `SELECT a.*, e.full_name as employee_name, e.nik as employee_nik, e.division as division
+         FROM attendance_records a JOIN employees e ON e.id = a.employee_id WHERE a.id = ?`,
+      )
+      .get(Number(result.lastInsertRowid)) as Record<string, unknown>;
+
+    return res.status(201).json({
+      record: mapAttendanceRow(created),
+      geofence: geo,
+      serverTimeHHMM: now.hhmm,
+    });
+  });
+
+  app.post('/api/attendance/check-out', requireAuth, (req: AuthedRequest, res) => {
+    const parsed = clockPayloadSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Data foto dan koordinat GPS absen pulang tidak lengkap.' });
+    }
+    const emp = getEmployeeById(req.auth!.employeeId)!;
+    const settings = getSettingsFromDb();
+    const requiredMode = resolveEffectivePhotoMode(emp, settings);
+    if (requiredMode !== 'any' && parsed.data.photoMode !== requiredMode) {
+      return res.status(400).json({
+        error: `Kebijakan divisi Anda mewajibkan foto mode ${requiredMode === 'selfie' ? 'Selfie' : 'Lokasi Kerja'}.`,
+      });
+    }
+
+    const db = getDb();
+    const now = getJakartaNow();
+    const existing = db
+      .prepare('SELECT * FROM attendance_records WHERE employee_id = ? AND work_date = ?')
+      .get(emp.id, now.date) as Record<string, unknown> | undefined;
+
+    if (!existing || !existing.check_in_at) {
+      return res.status(400).json({ error: 'Anda belum melakukan absen masuk hari ini.' });
+    }
+    if (existing.check_out_at) {
+      return res.status(409).json({ error: 'Anda sudah melakukan absen pulang hari ini.' });
+    }
+
+    let photoFilename: string;
+    try {
+      photoFilename = saveAttendancePhoto(parsed.data.photoDataUrl);
+    } catch (err) {
+      return res.status(400).json({
+        error: err instanceof Error ? err.message : 'Foto absensi gagal diproses.',
+      });
+    }
+
+    const geo = evaluateGeofence(
+      parsed.data.latitude,
+      parsed.data.longitude,
+      settings.officeLat,
+      settings.officeLng,
+      settings.geofenceRadiusMeters,
+    );
+    const overtimeMinutes = calculateOvertimeMinutes(now.hhmm, emp.shiftEnd);
+
+    db.prepare(
+      `UPDATE attendance_records
+       SET check_out_at = ?, check_out_photo_path = ?,
+           check_out_lat = ?, check_out_lng = ?, check_out_distance_m = ?,
+           overtime_minutes = ?
+       WHERE id = ?`,
+    ).run(
+      now.iso,
+      photoFilename,
+      parsed.data.latitude,
+      parsed.data.longitude,
+      geo.distanceMeters,
+      overtimeMinutes,
+      Number(existing.id),
+    );
+
+    const updated = db
+      .prepare(
+        `SELECT a.*, e.full_name as employee_name, e.nik as employee_nik, e.division as division
+         FROM attendance_records a JOIN employees e ON e.id = a.employee_id WHERE a.id = ?`,
+      )
+      .get(Number(existing.id)) as Record<string, unknown>;
+
+    return res.json({
+      record: mapAttendanceRow(updated),
+      geofence: geo,
+      serverTimeHHMM: now.hhmm,
+    });
+  });
+
+  app.get('/api/attendance', requireAuth, (req: AuthedRequest, res) => {
+    const isAdmin = req.auth!.role === 'admin';
+    const records = queryAttendanceWithFilters({
+      employeeId: isAdmin
+        ? req.query.employeeId
+          ? Number(req.query.employeeId)
+          : undefined
+        : req.auth!.employeeId,
+      date: typeof req.query.date === 'string' && req.query.date ? req.query.date : undefined,
+      month: typeof req.query.month === 'string' && req.query.month ? req.query.month : undefined,
+      division:
+        isAdmin && typeof req.query.division === 'string' && req.query.division
+          ? req.query.division
+          : undefined,
+      verificationStatus:
+        isAdmin &&
+        typeof req.query.verificationStatus === 'string' &&
+        req.query.verificationStatus
+          ? req.query.verificationStatus
+          : undefined,
+      search:
+        isAdmin && typeof req.query.search === 'string' && req.query.search
+          ? req.query.search
+          : undefined,
+    });
+    return res.json({ records });
+  });
+
+  app.patch('/api/attendance/:id/verify', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    const schema = z.object({
+      verificationStatus: z.enum(['Disetujui', 'Ditolak']),
+      verificationNote: z.string().max(300).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Status verifikasi tidak valid.' });
+    }
+    const id = Number(req.params.id);
+    const db = getDb();
+    const existing = db.prepare('SELECT * FROM attendance_records WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) {
+      return res.status(404).json({ error: 'Data absensi tidak ditemukan.' });
+    }
+
+    const nextStatus =
+      parsed.data.verificationStatus === 'Ditolak' ? 'Alpha' : String(existing.status);
+
+    db.prepare(
+      `UPDATE attendance_records
+       SET verification_status = ?, verification_note = ?, status = ?
+       WHERE id = ?`,
+    ).run(
+      parsed.data.verificationStatus,
+      parsed.data.verificationNote || null,
+      nextStatus,
+      id,
+    );
+
+    const now = getJakartaNow();
+    db.prepare(
+      'INSERT INTO notifications (employee_id, title, message, is_read, created_at) VALUES (?, ?, ?, 0, ?)',
+    ).run(
+      Number(existing.employee_id),
+      `Verifikasi Absensi ${String(existing.work_date)}`,
+      `Absensi tanggal ${String(existing.work_date)} berstatus ${parsed.data.verificationStatus}.${parsed.data.verificationNote ? ` Catatan: ${parsed.data.verificationNote}` : ''}`,
+      now.iso,
+    );
+
+    const updated = db
+      .prepare(
+        `SELECT a.*, e.full_name as employee_name, e.nik as employee_nik, e.division as division
+         FROM attendance_records a JOIN employees e ON e.id = a.employee_id WHERE a.id = ?`,
+      )
+      .get(id) as Record<string, unknown>;
+
+    return res.json({ record: mapAttendanceRow(updated) });
+  });
+
+  // --- LEAVE REQUESTS ---
+  app.get('/api/leaves', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const isAdmin = req.auth!.role === 'admin';
+    const sql = isAdmin
+      ? `SELECT l.*, e.full_name as employee_name, e.nik as employee_nik, e.division as division
+         FROM leave_requests l JOIN employees e ON e.id = l.employee_id
+         ORDER BY l.created_at DESC LIMIT 200`
+      : `SELECT l.*, e.full_name as employee_name, e.nik as employee_nik, e.division as division
+         FROM leave_requests l JOIN employees e ON e.id = l.employee_id
+         WHERE l.employee_id = ?
+         ORDER BY l.created_at DESC LIMIT 100`;
+    const rows = (
+      isAdmin ? db.prepare(sql).all() : db.prepare(sql).all(req.auth!.employeeId)
+    ) as Array<Record<string, unknown>>;
+    return res.json({ leaves: rows.map(mapLeaveRow) });
+  });
+
+  app.post('/api/leaves', requireAuth, (req: AuthedRequest, res) => {
+    const schema = z.object({
+      leaveType: z.enum(['Izin', 'Sakit', 'Cuti']),
+      startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      reason: z.string().min(5).max(500),
+      attachmentDataUrl: z.string().optional(),
+      attachmentName: z.string().max(100).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Lengkapi jenis izin, tanggal, dan alasan (min. 5 karakter).' });
+    }
+    if (parsed.data.endDate < parsed.data.startDate) {
+      return res.status(400).json({ error: 'Tanggal selesai tidak boleh sebelum tanggal mulai.' });
+    }
+
+    let attachmentPath: string | null = null;
+    let safeAttachmentName: string | null = null;
+    if (parsed.data.attachmentDataUrl) {
+      try {
+        const saved = saveLeaveAttachment(
+          parsed.data.attachmentDataUrl,
+          parsed.data.attachmentName || 'lampiran',
+        );
+        attachmentPath = saved.filename;
+        safeAttachmentName = saved.safeOriginalName;
+      } catch (err) {
+        return res.status(400).json({
+          error: err instanceof Error ? err.message : 'Lampiran gagal disimpan.',
+        });
+      }
+    }
+
+    const db = getDb();
+    const now = getJakartaNow();
+    const resInsert = db
+      .prepare(
+        `INSERT INTO leave_requests (
+          employee_id, leave_type, start_date, end_date, reason,
+          attachment_path, attachment_name, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'Menunggu', ?)`,
+      )
+      .run(
+        req.auth!.employeeId,
+        parsed.data.leaveType,
+        parsed.data.startDate,
+        parsed.data.endDate,
+        parsed.data.reason.trim(),
+        attachmentPath,
+        safeAttachmentName,
+        now.iso,
+      );
+
+    const created = db
+      .prepare(
+        `SELECT l.*, e.full_name as employee_name, e.nik as employee_nik, e.division as division
+         FROM leave_requests l JOIN employees e ON e.id = l.employee_id WHERE l.id = ?`,
+      )
+      .get(Number(resInsert.lastInsertRowid)) as Record<string, unknown>;
+
+    return res.status(201).json({ leave: mapLeaveRow(created) });
+  });
+
+  app.patch('/api/leaves/:id/review', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    const schema = z.object({
+      status: z.enum(['Disetujui', 'Ditolak']),
+      reviewNote: z.string().max(300).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Keputusan persetujuan tidak valid.' });
+    }
+    const id = Number(req.params.id);
+    const db = getDb();
+    const leaveRow = db.prepare('SELECT * FROM leave_requests WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!leaveRow) {
+      return res.status(404).json({ error: 'Pengajuan izin/cuti tidak ditemukan.' });
+    }
+
+    const now = getJakartaNow();
+    db.prepare(
+      `UPDATE leave_requests
+       SET status = ?, reviewed_by = ?, review_note = ?, reviewed_at = ?
+       WHERE id = ?`,
+    ).run(
+      parsed.data.status,
+      req.auth!.employeeId,
+      parsed.data.reviewNote || null,
+      now.iso,
+      id,
+    );
+
+    if (parsed.data.status === 'Disetujui') {
+      const start = new Date(`${String(leaveRow.start_date)}T00:00:00Z`);
+      const end = new Date(`${String(leaveRow.end_date)}T00:00:00Z`);
+      for (let d = new Date(start); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
+        const day = d.getUTCDay();
+        if (day === 0 || day === 6) continue;
+        const ymd = d.toISOString().slice(0, 10);
+        db.prepare(
+          `INSERT INTO attendance_records (
+            employee_id, work_date, status, verification_status, verification_note,
+            late_minutes, overtime_minutes, created_at
+          ) VALUES (?, ?, ?, 'Disetujui', ?, 0, 0, ?)
+          ON CONFLICT(employee_id, work_date) DO UPDATE SET
+            status = excluded.status,
+            verification_status = 'Disetujui',
+            verification_note = excluded.verification_note`,
+        ).run(
+          Number(leaveRow.employee_id),
+          ymd,
+          String(leaveRow.leave_type),
+          `Persetujuan ${String(leaveRow.leave_type)} oleh HRD`,
+          now.iso,
+        );
+      }
+    }
+
+    db.prepare(
+      'INSERT INTO notifications (employee_id, title, message, is_read, created_at) VALUES (?, ?, ?, 0, ?)',
+    ).run(
+      Number(leaveRow.employee_id),
+      `Pengajuan ${String(leaveRow.leave_type)} ${parsed.data.status}`,
+      `Pengajuan ${String(leaveRow.leave_type)} (${String(leaveRow.start_date)} s.d. ${String(leaveRow.end_date)}) telah ${parsed.data.status.toLowerCase()}.`,
+      now.iso,
+    );
+
+    const updated = db
+      .prepare(
+        `SELECT l.*, e.full_name as employee_name, e.nik as employee_nik, e.division as division
+         FROM leave_requests l JOIN employees e ON e.id = l.employee_id WHERE l.id = ?`,
+      )
+      .get(id) as Record<string, unknown>;
+
+    return res.json({ leave: mapLeaveRow(updated) });
+  });
+
+  // --- ADMIN DASHBOARD & REPORTS ---
+  app.get('/api/admin/dashboard', requireAuth, requireAdmin, (_req, res) => {
+    const db = getDb();
+    const now = getJakartaNow();
+
+    const activeEmpCount = (
+      db
+        .prepare("SELECT COUNT(*) as cnt FROM employees WHERE is_active = 1 AND role = 'employee'")
+        .get() as { cnt: number }
+    ).cnt;
+
+    const todayRows = db
+      .prepare(
+        `SELECT a.status, a.verification_status
+         FROM attendance_records a
+         JOIN employees e ON e.id = a.employee_id
+         WHERE a.work_date = ? AND e.is_active = 1 AND e.role = 'employee'`,
+      )
+      .all(now.date) as Array<{ status: string; verification_status: string }>;
+
+    let presentCount = 0;
+    let lateCount = 0;
+    let leaveCount = 0;
+    for (const r of todayRows) {
+      if (r.status === 'Hadir') presentCount += 1;
+      else if (r.status === 'Terlambat') lateCount += 1;
+      else if (['Izin', 'Sakit', 'Cuti'].includes(r.status)) leaveCount += 1;
+    }
+    const accounted = presentCount + lateCount + leaveCount;
+    const notCheckedInCount = Math.max(0, activeEmpCount - accounted);
+
+    const pendingVerifications = (
+      db
+        .prepare("SELECT COUNT(*) as cnt FROM attendance_records WHERE verification_status = 'Menunggu'")
+        .get() as { cnt: number }
+    ).cnt;
+    const pendingLeaves = (
+      db.prepare("SELECT COUNT(*) as cnt FROM leave_requests WHERE status = 'Menunggu'").get() as {
+        cnt: number;
+      }
+    ).cnt;
+
+    const weeklySeries: DashboardSummary['weeklySeries'] = [];
+    for (let offset = 6; offset >= 0; offset -= 1) {
+      const d = new Date(`${now.date}T00:00:00Z`);
+      d.setUTCDate(d.getUTCDate() - offset);
+      const ymd = d.toISOString().slice(0, 10);
+      const label = new Intl.DateTimeFormat('id-ID', {
+        weekday: 'short',
+        day: '2-digit',
+        timeZone: 'UTC',
+      }).format(d);
+
+      const dayRows = db
+        .prepare(
+          `SELECT status FROM attendance_records WHERE work_date = ?`,
+        )
+        .all(ymd) as Array<{ status: string }>;
+
+      let hadir = 0;
+      let terlambat = 0;
+      let izin = 0;
+      let alpha = 0;
+      for (const r of dayRows) {
+        if (r.status === 'Hadir') hadir += 1;
+        else if (r.status === 'Terlambat') terlambat += 1;
+        else if (['Izin', 'Sakit', 'Cuti'].includes(r.status)) izin += 1;
+        else if (r.status === 'Alpha') alpha += 1;
+      }
+      weeklySeries.push({ date: ymd, label, hadir, terlambat, izin, alpha });
+    }
+
+    const summary: DashboardSummary = {
+      todayDate: now.date,
+      totalEmployees: activeEmpCount,
+      presentCount,
+      lateCount,
+      leaveCount,
+      notCheckedInCount,
+      pendingVerifications,
+      pendingLeaves,
+      weeklySeries,
+    };
+    return res.json(summary);
+  });
+
+  app.get('/api/reports/export', requireAuth, requireAdmin, async (req, res) => {
+    const format = typeof req.query.format === 'string' ? req.query.format : 'csv';
+    const date = typeof req.query.date === 'string' ? req.query.date : '';
+    const month = typeof req.query.month === 'string' ? req.query.month : '';
+    const division = typeof req.query.division === 'string' ? req.query.division : '';
+    const search = typeof req.query.search === 'string' ? req.query.search : '';
+
+    const records = queryAttendanceWithFilters({
+      date: date || undefined,
+      month: month || undefined,
+      division: division || undefined,
+      search: search || undefined,
+    });
+    const settings = getSettingsFromDb();
+    const filterLabel =
+      [date && `Tanggal ${date}`, month && `Bulan ${month}`, division && `Divisi ${division}`]
+        .filter(Boolean)
+        .join(' · ') || 'Semua Data';
+
+    if (format === 'xls') {
+      const html = generateAttendanceExcelHtml(records);
+      res.setHeader('Content-Type', 'application/vnd.ms-excel; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="laporan-absensi-${month || date || 'semua'}.xls"`,
+      );
+      return res.send(html);
+    }
+
+    if (format === 'pdf') {
+      const pdfBuf = await generateAttendanceReportPdfBuffer(records, settings, filterLabel);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="laporan-absensi-${month || date || 'semua'}.pdf"`,
+      );
+      return res.send(pdfBuf);
+    }
+
+    const csv = generateAttendanceCsv(records);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="laporan-absensi-${month || date || 'semua'}.csv"`,
+    );
+    return res.send(csv);
+  });
+
+  // --- EMPLOYEES CRUD (ADMIN) ---
+  app.get('/api/employees', requireAuth, requireAdmin, (_req, res) => {
+    const db = getDb();
+    const rows = db
+      .prepare('SELECT * FROM employees WHERE is_active = 1 ORDER BY role ASC, nik ASC')
+      .all() as Array<Record<string, unknown>>;
+    return res.json({ employees: rows.map(mapEmployeeRow) });
+  });
+
+  const employeePayloadSchema = z.object({
+    nik: z.string().min(2).max(32),
+    fullName: z.string().min(2).max(120),
+    email: z.string().email().max(160),
+    password: z.string().min(6).max(128).optional(),
+    role: z.enum(['admin', 'employee']),
+    division: z.string().min(2).max(80),
+    position: z.string().min(2).max(80),
+    shiftName: z.string().min(2).max(40),
+    shiftStart: z.string().regex(/^\d{2}:\d{2}$/),
+    shiftEnd: z.string().regex(/^\d{2}:\d{2}$/),
+    requiredPhotoMode: z.enum(['selfie', 'location', 'any']),
+    salaryType: z.enum(['monthly', 'daily']).default('monthly'),
+    baseSalary: z.number().min(0),
+    dailySalary: z.number().min(0).optional(),
+    allowanceTransport: z.number().min(0),
+    allowanceMeal: z.number().min(0),
+    allowancePosition: z.number().min(0),
+  });
+
+  app.post('/api/employees', requireAuth, requireAdmin, (req, res) => {
+    const parsed = employeePayloadSchema.safeParse(req.body);
+    if (!parsed.success || !parsed.data.password) {
+      return res.status(400).json({
+        error: 'Lengkapi seluruh data karyawan termasuk kata sandi minimal 6 karakter.',
+      });
+    }
+    const db = getDb();
+    const now = getJakartaNow();
+    const settings = getSettingsFromDb();
+    const uid = parsed.data.nik.toLowerCase().replace(/[^a-z0-9_-]/g, '-');
+    const rawDaily = Math.round(parsed.data.dailySalary ?? 0);
+    const rawBase = Math.round(parsed.data.baseSalary);
+    const dailySalary =
+      rawDaily > 0 ? rawDaily : deriveDailySalary(rawBase, settings.defaultWorkingDays);
+    const baseSalary =
+      rawBase > 0 ? rawBase : deriveMonthlySalary(dailySalary, settings.defaultWorkingDays);
+
+    try {
+      const insert = db
+        .prepare(
+          `INSERT INTO employees (
+            uid, nik, full_name, email, password_hash, role, division, position,
+            shift_name, shift_start, shift_end, required_photo_mode,
+            salary_type, base_salary, daily_salary, allowance_transport, allowance_meal, allowance_position,
+            is_active, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+        )
+        .run(
+          uid,
+          parsed.data.nik.trim().toUpperCase(),
+          parsed.data.fullName.trim(),
+          parsed.data.email.trim().toLowerCase(),
+          hashPassword(parsed.data.password),
+          parsed.data.role,
+          parsed.data.division.trim(),
+          parsed.data.position.trim(),
+          parsed.data.shiftName.trim(),
+          parsed.data.shiftStart,
+          parsed.data.shiftEnd,
+          parsed.data.requiredPhotoMode,
+          parsed.data.salaryType,
+          baseSalary,
+          dailySalary,
+          Math.round(parsed.data.allowanceTransport),
+          Math.round(parsed.data.allowanceMeal),
+          Math.round(parsed.data.allowancePosition),
+          now.iso,
+        );
+      const created = getEmployeeById(Number(insert.lastInsertRowid));
+      return res.status(201).json({ employee: created });
+    } catch {
+      return res.status(409).json({ error: 'NIK atau Email sudah terdaftar pada sistem.' });
+    }
+  });
+
+  app.put('/api/employees/:id', requireAuth, requireAdmin, (req, res) => {
+    const id = Number(req.params.id);
+    const parsed = employeePayloadSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Format data karyawan tidak valid.' });
+    }
+    const db = getDb();
+    const existing = getEmployeeById(id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Data karyawan tidak ditemukan.' });
+    }
+
+    const settings = getSettingsFromDb();
+    const rawDaily = Math.round(parsed.data.dailySalary ?? 0);
+    const rawBase = Math.round(parsed.data.baseSalary);
+    const dailySalary =
+      rawDaily > 0 ? rawDaily : deriveDailySalary(rawBase, settings.defaultWorkingDays);
+    const baseSalary =
+      rawBase > 0 ? rawBase : deriveMonthlySalary(dailySalary, settings.defaultWorkingDays);
+
+    try {
+      db.prepare(
+        `UPDATE employees SET
+          nik = ?, full_name = ?, email = ?, role = ?, division = ?, position = ?,
+          shift_name = ?, shift_start = ?, shift_end = ?, required_photo_mode = ?,
+          salary_type = ?, base_salary = ?, daily_salary = ?, allowance_transport = ?, allowance_meal = ?, allowance_position = ?
+         WHERE id = ?`,
+      ).run(
+        parsed.data.nik.trim().toUpperCase(),
+        parsed.data.fullName.trim(),
+        parsed.data.email.trim().toLowerCase(),
+        parsed.data.role,
+        parsed.data.division.trim(),
+        parsed.data.position.trim(),
+        parsed.data.shiftName.trim(),
+        parsed.data.shiftStart,
+        parsed.data.shiftEnd,
+        parsed.data.requiredPhotoMode,
+        parsed.data.salaryType,
+        baseSalary,
+        dailySalary,
+        Math.round(parsed.data.allowanceTransport),
+        Math.round(parsed.data.allowanceMeal),
+        Math.round(parsed.data.allowancePosition),
+        id,
+      );
+
+      if (parsed.data.password) {
+        db.prepare('UPDATE employees SET password_hash = ? WHERE id = ?').run(
+          hashPassword(parsed.data.password),
+          id,
+        );
+      }
+
+      return res.json({ employee: getEmployeeById(id) });
+    } catch {
+      return res.status(409).json({ error: 'NIK atau Email bentrok dengan karyawan lain.' });
+    }
+  });
+
+  app.delete('/api/employees/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    if (id === req.auth!.employeeId) {
+      return res.status(400).json({ error: 'Anda tidak dapat menonaktifkan akun Anda sendiri.' });
+    }
+    const db = getDb();
+    db.prepare('UPDATE employees SET is_active = 0 WHERE id = ?').run(id);
+    return res.json({ ok: true });
+  });
+
+  // --- PAYSLIPS ---
+  app.get('/api/payslips', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const isAdmin = req.auth!.role === 'admin';
+    const period = typeof req.query.period === 'string' && req.query.period ? req.query.period : '';
+
+    const conditions: string[] = ['1 = 1'];
+    const params: Array<string | number> = [];
+
+    if (!isAdmin) {
+      conditions.push("p.employee_id = ? AND p.status = 'Terbit'");
+      params.push(req.auth!.employeeId);
+    }
+    if (period) {
+      conditions.push('p.period = ?');
+      params.push(period);
+    }
+
+    const sql = `
+      SELECT p.*, e.full_name as employee_name, e.nik as employee_nik, e.division as division, e.position as position
+      FROM payslips p
+      JOIN employees e ON e.id = p.employee_id
+      WHERE ${conditions.join(' AND ')}
+      ORDER BY p.period DESC, e.nik ASC
+    `;
+    const rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+    return res.json({ payslips: rows.map(mapPayslipRow) });
+  });
+
+  app.post('/api/payslips/generate', requireAuth, requireAdmin, (req, res) => {
+    const schema = z.object({
+      period: z.string().regex(/^\d{4}-\d{2}$/),
+      workingDays: z.number().int().min(1).max(31).optional(),
+      recalculateDrafts: z.boolean().optional().default(false),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Format periode harus YYYY-MM.' });
+    }
+
+    const db = getDb();
+    const settings = getSettingsFromDb();
+    const now = getJakartaNow();
+    const period = parsed.data.period;
+    const workingDays = parsed.data.workingDays ?? settings.defaultWorkingDays;
+    const recalculateDrafts = parsed.data.recalculateDrafts;
+
+    const employees = db
+      .prepare("SELECT * FROM employees WHERE is_active = 1 AND role = 'employee' ORDER BY id ASC")
+      .all() as Array<Record<string, unknown>>;
+
+    let generatedCount = 0;
+    let updatedDraftCount = 0;
+    for (const empRow of employees) {
+      const emp = mapEmployeeRow(empRow);
+      const existing = db
+        .prepare('SELECT id, status, bonus, deduction_kasbon FROM payslips WHERE employee_id = ? AND period = ?')
+        .get(emp.id, period) as
+        | { id: number; status: string; bonus: number; deduction_kasbon: number }
+        | undefined;
+
+      if (existing && (!recalculateDrafts || existing.status !== 'Draft')) {
+        continue;
+      }
+
+      const attRows = db
+        .prepare(
+          `SELECT status, late_minutes, overtime_minutes
+           FROM attendance_records
+           WHERE employee_id = ? AND substr(work_date, 1, 7) = ?`,
+        )
+        .all(emp.id, period) as Array<{
+        status: string;
+        late_minutes: number;
+        overtime_minutes: number;
+      }>;
+
+      let presentDays = 0;
+      let lateDays = 0;
+      let lateMinutes = 0;
+      let alphaDays = 0;
+      let overtimeMinutes = 0;
+
+      for (const a of attRows) {
+        if (a.status === 'Hadir' || a.status === 'Terlambat') {
+          presentDays += 1;
+        }
+        if (a.status === 'Terlambat') {
+          lateDays += 1;
+          lateMinutes += Number(a.late_minutes || 0);
+        }
+        if (a.status === 'Alpha') {
+          alphaDays += 1;
+        }
+        overtimeMinutes += Number(a.overtime_minutes || 0);
+      }
+
+      const overtimeHours = Math.round((overtimeMinutes / 60) * 10) / 10;
+      const calc = calculatePayslip({
+        baseSalary: emp.baseSalary,
+        salaryType: emp.salaryType,
+        dailySalary: emp.dailySalary,
+        allowanceTransport: emp.allowanceTransport,
+        allowanceMeal: emp.allowanceMeal,
+        allowancePosition: emp.allowancePosition,
+        workingDays,
+        presentDays,
+        lateMinutes,
+        alphaDays,
+        overtimeHours,
+        bonus: existing ? Number(existing.bonus || 0) : 0,
+        kasbon: existing ? Number(existing.deduction_kasbon || 0) : 0,
+        lateDeductionPerMinute: settings.lateDeductionPerMinute,
+        bpjsKesRate: settings.bpjsKesRate,
+        bpjsTkRate: settings.bpjsTkRate,
+        pph21Enabled: settings.pph21Enabled,
+        bpjsEnabled: settings.bpjsEnabled,
+        overtimeMultiplier: settings.overtimeMultiplier,
+      });
+
+      if (existing) {
+        db.prepare(
+          `UPDATE payslips SET
+            salary_type = ?, daily_salary = ?, pph21_applied = ?,
+            working_days = ?, present_days = ?, late_days = ?, late_minutes = ?, alpha_days = ?, overtime_hours = ?,
+            base_salary = ?, allowance_transport = ?, allowance_meal = ?, allowance_position = ?, overtime_pay = ?, bonus = ?,
+            deduction_late = ?, deduction_alpha = ?, deduction_bpjs_kes = ?, deduction_bpjs_tk = ?, deduction_pph21 = ?, deduction_kasbon = ?,
+            total_earnings = ?, total_deductions = ?, net_salary = ?, notes = ?
+           WHERE id = ?`,
+        ).run(
+          emp.salaryType,
+          calc.effectiveDailySalary,
+          settings.pph21Enabled ? 1 : 0,
+          workingDays,
+          presentDays,
+          lateDays,
+          lateMinutes,
+          alphaDays,
+          overtimeHours,
+          calc.effectiveBaseSalary,
+          emp.allowanceTransport,
+          emp.allowanceMeal,
+          emp.allowancePosition,
+          calc.overtimePay,
+          calc.bonus,
+          calc.deductionLate,
+          calc.deductionAlpha,
+          calc.deductionBpjsKes,
+          calc.deductionBpjsTk,
+          calc.deductionPph21,
+          calc.deductionKasbon,
+          calc.totalEarnings,
+          calc.totalDeductions,
+          calc.netSalary,
+          'Dihitung ulang sesuai konfigurasi sistem penggajian terbaru.',
+          existing.id,
+        );
+        updatedDraftCount += 1;
+        continue;
+      }
+
+      const seqRow = db.prepare('SELECT COUNT(*) as cnt FROM payslips').get() as { cnt: number };
+      const slipNumber = generateSlipNumber(emp.nik, period, seqRow.cnt + 1);
+
+      db.prepare(
+        `INSERT INTO payslips (
+          employee_id, slip_number, period, status, salary_type, daily_salary, pph21_applied,
+          working_days, present_days, late_days, late_minutes, alpha_days, overtime_hours,
+          base_salary, allowance_transport, allowance_meal, allowance_position, overtime_pay, bonus,
+          deduction_late, deduction_alpha, deduction_bpjs_kes, deduction_bpjs_tk, deduction_pph21, deduction_kasbon,
+          total_earnings, total_deductions, net_salary, notes, published_at, created_at
+        ) VALUES (?, ?, ?, 'Draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+      ).run(
+        emp.id,
+        slipNumber,
+        period,
+        emp.salaryType,
+        calc.effectiveDailySalary,
+        settings.pph21Enabled ? 1 : 0,
+        workingDays,
+        presentDays,
+        lateDays,
+        lateMinutes,
+        alphaDays,
+        overtimeHours,
+        calc.effectiveBaseSalary,
+        emp.allowanceTransport,
+        emp.allowanceMeal,
+        emp.allowancePosition,
+        calc.overtimePay,
+        calc.bonus,
+        calc.deductionLate,
+        calc.deductionAlpha,
+        calc.deductionBpjsKes,
+        calc.deductionBpjsTk,
+        calc.deductionPph21,
+        calc.deductionKasbon,
+        calc.totalEarnings,
+        calc.totalDeductions,
+        calc.netSalary,
+        'Dihitung otomatis dari rekap absensi periode berjalan.',
+        now.iso,
+      );
+      generatedCount += 1;
+    }
+
+    return res.json({ generatedCount, updatedDraftCount, period });
+  });
+
+  app.put('/api/payslips/:id', requireAuth, requireAdmin, (req, res) => {
+    const id = Number(req.params.id);
+    const schema = z.object({
+      salaryType: z.enum(['monthly', 'daily']).optional(),
+      dailySalary: z.number().min(0).optional(),
+      pph21Applied: z.boolean().optional(),
+      presentDays: z.number().int().min(0).max(31).optional(),
+      baseSalary: z.number().min(0),
+      allowanceTransport: z.number().min(0),
+      allowanceMeal: z.number().min(0),
+      allowancePosition: z.number().min(0),
+      overtimePay: z.number().min(0),
+      bonus: z.number().min(0),
+      deductionLate: z.number().min(0),
+      deductionAlpha: z.number().min(0),
+      deductionBpjsKes: z.number().min(0),
+      deductionBpjsTk: z.number().min(0),
+      deductionPph21: z.number().min(0),
+      deductionKasbon: z.number().min(0),
+      notes: z.string().max(400).nullable().optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Nominal komponen slip gaji tidak valid.' });
+    }
+    const d = parsed.data;
+    const db = getDb();
+    const current = db.prepare('SELECT * FROM payslips WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!current) {
+      return res.status(404).json({ error: 'Slip gaji tidak ditemukan.' });
+    }
+
+    const pph21Applied = d.pph21Applied ?? Number(current.pph21_applied ?? 1) === 1;
+    const deductionPph21 = pph21Applied ? Math.round(d.deductionPph21) : 0;
+    const salaryType = d.salaryType ?? (current.salary_type === 'daily' ? 'daily' : 'monthly');
+    const presentDays = d.presentDays ?? Number(current.present_days);
+    const workingDays = Number(current.working_days || 22);
+    const dailySalary =
+      d.dailySalary !== undefined
+        ? Math.round(d.dailySalary)
+        : Number(current.daily_salary || deriveDailySalary(d.baseSalary, workingDays));
+
+    const totalEarnings = Math.round(
+      d.baseSalary + d.allowanceTransport + d.allowanceMeal + d.allowancePosition + d.overtimePay + d.bonus,
+    );
+    const totalDeductions = Math.round(
+      d.deductionLate +
+        d.deductionAlpha +
+        d.deductionBpjsKes +
+        d.deductionBpjsTk +
+        deductionPph21 +
+        d.deductionKasbon,
+    );
+    const netSalary = Math.max(0, totalEarnings - totalDeductions);
+
+    db.prepare(
+      `UPDATE payslips SET
+        salary_type = ?, daily_salary = ?, pph21_applied = ?, present_days = ?,
+        base_salary = ?, allowance_transport = ?, allowance_meal = ?, allowance_position = ?,
+        overtime_pay = ?, bonus = ?, deduction_late = ?, deduction_alpha = ?,
+        deduction_bpjs_kes = ?, deduction_bpjs_tk = ?, deduction_pph21 = ?, deduction_kasbon = ?,
+        total_earnings = ?, total_deductions = ?, net_salary = ?, notes = ?
+       WHERE id = ?`,
+    ).run(
+      salaryType,
+      dailySalary,
+      pph21Applied ? 1 : 0,
+      presentDays,
+      Math.round(d.baseSalary),
+      Math.round(d.allowanceTransport),
+      Math.round(d.allowanceMeal),
+      Math.round(d.allowancePosition),
+      Math.round(d.overtimePay),
+      Math.round(d.bonus),
+      Math.round(d.deductionLate),
+      Math.round(d.deductionAlpha),
+      Math.round(d.deductionBpjsKes),
+      Math.round(d.deductionBpjsTk),
+      deductionPph21,
+      Math.round(d.deductionKasbon),
+      totalEarnings,
+      totalDeductions,
+      netSalary,
+      d.notes ?? null,
+      id,
+    );
+
+    const updated = db
+      .prepare(
+        `SELECT p.*, e.full_name as employee_name, e.nik as employee_nik, e.division as division, e.position as position
+         FROM payslips p JOIN employees e ON e.id = p.employee_id WHERE p.id = ?`,
+      )
+      .get(id) as Record<string, unknown>;
+
+    return res.json({ payslip: mapPayslipRow(updated) });
+  });
+
+  app.post('/api/payslips/:id/publish', requireAuth, requireAdmin, (req, res) => {
+    const id = Number(req.params.id);
+    const db = getDb();
+    const existing = db.prepare('SELECT * FROM payslips WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) {
+      return res.status(404).json({ error: 'Slip gaji tidak ditemukan.' });
+    }
+    const now = getJakartaNow();
+    db.prepare("UPDATE payslips SET status = 'Terbit', published_at = ? WHERE id = ?").run(
+      now.iso,
+      id,
+    );
+    db.prepare(
+      'INSERT INTO notifications (employee_id, title, message, is_read, created_at) VALUES (?, ?, ?, 0, ?)',
+    ).run(
+      Number(existing.employee_id),
+      `Slip Gaji ${String(existing.period)} Terbit`,
+      `Slip gaji periode ${String(existing.period)} (${String(existing.slip_number)}) telah diterbitkan dan siap diunduh.`,
+      now.iso,
+    );
+
+    const updated = db
+      .prepare(
+        `SELECT p.*, e.full_name as employee_name, e.nik as employee_nik, e.division as division, e.position as position
+         FROM payslips p JOIN employees e ON e.id = p.employee_id WHERE p.id = ?`,
+      )
+      .get(id) as Record<string, unknown>;
+
+    return res.json({ payslip: mapPayslipRow(updated) });
+  });
+
+  app.get('/api/payslips/:id/pdf', requireAuth, async (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    const db = getDb();
+    const row = db
+      .prepare(
+        `SELECT p.*, e.full_name as employee_name, e.nik as employee_nik, e.division as division, e.position as position, e.email as employee_email
+         FROM payslips p JOIN employees e ON e.id = p.employee_id WHERE p.id = ?`,
+      )
+      .get(id) as Record<string, unknown> | undefined;
+
+    if (!row) {
+      return res.status(404).json({ error: 'Slip gaji tidak ditemukan.' });
+    }
+
+    const isAdmin = req.auth!.role === 'admin';
+    const isOwner = Number(row.employee_id) === req.auth!.employeeId;
+    if (!isAdmin && (!isOwner || String(row.status) !== 'Terbit')) {
+      return res.status(403).json({ error: 'Anda tidak memiliki izin mengunduh slip gaji ini.' });
+    }
+
+    const payslip = mapPayslipRow(row);
+    const settings = getSettingsFromDb();
+    const pdfBuf = await generatePayslipPdfBuffer(
+      payslip,
+      {
+        nik: String(row.employee_nik),
+        fullName: String(row.employee_name),
+        division: String(row.division),
+        position: String(row.position),
+        email: String(row.employee_email),
+      },
+      settings,
+    );
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="slip-gaji-${payslip.slipNumber}.pdf"`,
+    );
+    return res.send(pdfBuf);
+  });
+
+  // --- SETTINGS & HOLIDAYS ---
+  app.get('/api/settings', requireAuth, (_req, res) => {
+    const db = getDb();
+    const holidays = db
+      .prepare('SELECT id, holiday_date, description FROM holidays ORDER BY holiday_date ASC')
+      .all() as Array<{ id: number; holiday_date: string; description: string }>;
+    return res.json({
+      settings: getSettingsFromDb(),
+      holidays: holidays.map((h) => ({
+        id: h.id,
+        holidayDate: h.holiday_date,
+        description: h.description,
+      })),
+    });
+  });
+
+  app.put('/api/settings', requireAuth, requireAdmin, (req, res) => {
+    const schema = z.object({
+      companyName: z.string().min(2).max(120),
+      companyAddress: z.string().min(4).max(240),
+      workStart: z.string().regex(/^\d{2}:\d{2}$/),
+      workEnd: z.string().regex(/^\d{2}:\d{2}$/),
+      lateToleranceMinutes: z.number().int().min(0).max(180),
+      officeLat: z.number().min(-90).max(90),
+      officeLng: z.number().min(-180).max(180),
+      geofenceRadiusMeters: z.number().int().min(10).max(50000),
+      divisionPhotoModes: z.record(z.string(), z.enum(['selfie', 'location', 'any'])),
+      payrollMode: z.enum(['monthly', 'daily']),
+      defaultWorkingDays: z.number().int().min(1).max(31),
+      pph21Enabled: z.boolean(),
+      bpjsEnabled: z.boolean(),
+      overtimeMultiplier: z.number().min(1).max(5),
+      lateDeductionPerMinute: z.number().int().min(0),
+      bpjsKesRate: z.number().min(0).max(0.25),
+      bpjsTkRate: z.number().min(0).max(0.25),
+      applyPayrollModeToAllEmployees: z.boolean().optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Pengaturan perusahaan tidak valid.' });
+    }
+    const d = parsed.data;
+    const now = getJakartaNow();
+    const db = getDb();
+    db.prepare(
+      `UPDATE company_settings SET
+        company_name = ?, company_address = ?, work_start = ?, work_end = ?,
+        late_tolerance_minutes = ?, office_lat = ?, office_lng = ?, geofence_radius_m = ?,
+        division_photo_modes = ?, payroll_mode = ?, default_working_days = ?,
+        pph21_enabled = ?, bpjs_enabled = ?, overtime_multiplier = ?,
+        late_deduction_per_minute = ?, bpjs_kes_rate = ?, bpjs_tk_rate = ?,
+        updated_at = ?
+       WHERE id = 1`,
+    ).run(
+      d.companyName.trim(),
+      d.companyAddress.trim(),
+      d.workStart,
+      d.workEnd,
+      d.lateToleranceMinutes,
+      d.officeLat,
+      d.officeLng,
+      d.geofenceRadiusMeters,
+      JSON.stringify(d.divisionPhotoModes),
+      d.payrollMode,
+      d.defaultWorkingDays,
+      d.pph21Enabled ? 1 : 0,
+      d.bpjsEnabled ? 1 : 0,
+      d.overtimeMultiplier,
+      d.lateDeductionPerMinute,
+      d.bpjsKesRate,
+      d.bpjsTkRate,
+      now.iso,
+    );
+
+    if (d.applyPayrollModeToAllEmployees) {
+      db.prepare("UPDATE employees SET salary_type = ? WHERE is_active = 1 AND role = 'employee'").run(
+        d.payrollMode,
+      );
+    }
+
+    return res.json({ settings: getSettingsFromDb() });
+  });
+
+  app.post('/api/holidays', requireAuth, requireAdmin, (req, res) => {
+    const schema = z.object({
+      holidayDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      description: z.string().min(2).max(120),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Tanggal dan keterangan hari libur tidak valid.' });
+    }
+    const db = getDb();
+    try {
+      const result = db
+        .prepare('INSERT INTO holidays (holiday_date, description) VALUES (?, ?)')
+        .run(parsed.data.holidayDate, parsed.data.description.trim());
+      return res.status(201).json({
+        holiday: {
+          id: Number(result.lastInsertRowid),
+          holidayDate: parsed.data.holidayDate,
+          description: parsed.data.description.trim(),
+        },
+      });
+    } catch {
+      return res.status(409).json({ error: 'Tanggal hari libur tersebut sudah ada.' });
+    }
+  });
+
+  app.delete('/api/holidays/:id', requireAuth, requireAdmin, (req, res) => {
+    const db = getDb();
+    db.prepare('DELETE FROM holidays WHERE id = ?').run(Number(req.params.id));
+    return res.json({ ok: true });
+  });
+
+  // --- NOTIFICATIONS ---
+  app.get('/api/notifications', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const rows = db
+      .prepare('SELECT * FROM notifications WHERE employee_id = ? ORDER BY created_at DESC LIMIT 30')
+      .all(req.auth!.employeeId) as Array<Record<string, unknown>>;
+    const notifications: NotificationRecord[] = rows.map((r) => ({
+      id: Number(r.id),
+      employeeId: Number(r.employee_id),
+      title: String(r.title),
+      message: String(r.message),
+      isRead: Number(r.is_read) === 1,
+      createdAt: String(r.created_at),
+    }));
+    return res.json({ notifications });
+  });
+
+  app.patch('/api/notifications/:id/read', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    db.prepare('UPDATE notifications SET is_read = 1 WHERE id = ? AND employee_id = ?').run(
+      Number(req.params.id),
+      req.auth!.employeeId,
+    );
+    return res.json({ ok: true });
+  });
+
+  // --- VITE / STATIC SERVING ---
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      const indexHtml = path.resolve(distDir, 'index.html');
+      if (fs.existsSync(indexHtml)) {
+        return res.sendFile(indexHtml);
+      }
+      return res.status(404).send('Build belum tersedia.');
+    });
+  }
+
+  const PORT = Number(process.env.PORT) || 3000;
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`NusaKerja server running at http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

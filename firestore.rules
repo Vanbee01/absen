@@ -1,0 +1,172 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'wdinsapt@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isValidEmployee(data) {
+      return data.keys().hasAll(['uid', 'nik', 'fullName', 'email', 'role', 'division', 'position', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'nik', 'fullName', 'email', 'role', 'division', 'position', 'shiftName', 'shiftStart', 'shiftEnd', 'requiredPhotoMode', 'baseSalary', 'consentAcceptedAt', 'createdAt'])
+        && isValidId(data.uid)
+        && data.nik is string && data.nik.size() >= 2 && data.nik.size() <= 32
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.role in ['admin', 'employee']
+        && data.division is string && data.division.size() >= 1 && data.division.size() <= 80
+        && data.position is string && data.position.size() >= 1 && data.position.size() <= 80
+        && (!('requiredPhotoMode' in data) || data.requiredPhotoMode in ['selfie', 'location', 'any'])
+        && (!('baseSalary' in data) || (data.baseSalary is number && data.baseSalary >= 0))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll(['employeeUid', 'workDate', 'status', 'verificationStatus', 'createdAt'])
+        && data.keys().hasOnly(['employeeUid', 'workDate', 'checkInAt', 'checkOutAt', 'status', 'verificationStatus', 'photoMode', 'latitude', 'longitude', 'distanceMeters', 'createdAt'])
+        && isValidId(data.employeeUid)
+        && data.workDate is string && data.workDate.size() == 10
+        && data.status in ['Hadir', 'Terlambat', 'Izin', 'Sakit', 'Cuti', 'Alpha']
+        && data.verificationStatus in ['Menunggu', 'Disetujui', 'Ditolak']
+        && (!('photoMode' in data) || data.photoMode in ['selfie', 'location'])
+        && (!('latitude' in data) || data.latitude is number)
+        && (!('longitude' in data) || data.longitude is number)
+        && (!('distanceMeters' in data) || data.distanceMeters is number)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidLeaveRequest(data) {
+      return data.keys().hasAll(['employeeUid', 'type', 'startDate', 'endDate', 'reason', 'status', 'createdAt'])
+        && data.keys().hasOnly(['employeeUid', 'type', 'startDate', 'endDate', 'reason', 'status', 'createdAt'])
+        && isValidId(data.employeeUid)
+        && data.type in ['Izin', 'Sakit', 'Cuti']
+        && data.startDate is string && data.startDate.size() == 10
+        && data.endDate is string && data.endDate.size() == 10
+        && data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 500
+        && data.status in ['Menunggu', 'Disetujui', 'Ditolak']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPayslip(data) {
+      return data.keys().hasAll(['employeeUid', 'slipNumber', 'period', 'status', 'netSalary', 'createdAt'])
+        && data.keys().hasOnly(['employeeUid', 'slipNumber', 'period', 'status', 'netSalary', 'createdAt'])
+        && isValidId(data.employeeUid)
+        && data.slipNumber is string && data.slipNumber.size() >= 4 && data.slipNumber.size() <= 64
+        && data.period is string && data.period.size() == 7
+        && data.status in ['Draft', 'Terbit']
+        && data.netSalary is number && data.netSalary >= 0
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['companyName', 'officeLat', 'officeLng', 'radiusMeters', 'lateToleranceMinutes'])
+        && data.keys().hasOnly(['companyName', 'officeLat', 'officeLng', 'radiusMeters', 'lateToleranceMinutes', 'updatedAt'])
+        && data.companyName is string && data.companyName.size() >= 2 && data.companyName.size() <= 120
+        && data.officeLat is number
+        && data.officeLng is number
+        && data.radiusMeters is number && data.radiusMeters >= 10 && data.radiusMeters <= 50000
+        && data.lateToleranceMinutes is number && data.lateToleranceMinutes >= 0 && data.lateToleranceMinutes <= 180;
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin() && isValidId(adminUid);
+    }
+
+    match /employees/{employeeUid} {
+      allow get: if isValidId(employeeUid) && (isOwner(employeeUid) || isAdmin());
+      allow list: if (isVerifiedUser() && resource.data.uid == request.auth.uid) || isAdmin();
+      allow create: if isValidId(employeeUid) && isAdmin() && isValidEmployee(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(employeeUid) && isValidEmployee(incoming()) && (
+        isAdmin() ||
+        (isOwner(employeeUid)
+          && incoming().uid == existing().uid
+          && incoming().role == existing().role
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['consentAcceptedAt']))
+      );
+      allow delete: if isValidId(employeeUid) && isAdmin();
+    }
+
+    match /attendance/{recordId} {
+      allow get: if isValidId(recordId) && (isAdmin() || (isVerifiedUser() && existing().employeeUid == request.auth.uid));
+      allow list: if isVerifiedUser() && (resource.data.employeeUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(recordId)
+        && isValidAttendance(incoming())
+        && incoming().createdAt == request.time
+        && (isAdmin() || (isVerifiedUser() && incoming().employeeUid == request.auth.uid && incoming().verificationStatus == 'Menunggu'));
+      allow update: if isValidId(recordId) && isValidAttendance(incoming()) && (
+        isAdmin() ||
+        (isVerifiedUser()
+          && existing().employeeUid == request.auth.uid
+          && incoming().employeeUid == existing().employeeUid
+          && incoming().createdAt == existing().createdAt
+          && existing().verificationStatus == 'Menunggu'
+          && incoming().verificationStatus == existing().verificationStatus
+          && incoming().diff(existing()).affectedKeys().hasOnly(['checkOutAt']))
+      );
+      allow delete: if isValidId(recordId) && isAdmin();
+    }
+
+    match /leave_requests/{requestId} {
+      allow get: if isValidId(requestId) && (isAdmin() || (isVerifiedUser() && existing().employeeUid == request.auth.uid));
+      allow list: if isVerifiedUser() && (resource.data.employeeUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(requestId)
+        && isValidLeaveRequest(incoming())
+        && incoming().createdAt == request.time
+        && (isAdmin() || (isVerifiedUser() && incoming().employeeUid == request.auth.uid && incoming().status == 'Menunggu'));
+      allow update: if isValidId(requestId) && isValidLeaveRequest(incoming()) && isAdmin();
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    match /payslips/{payslipId} {
+      allow get: if isValidId(payslipId) && (isAdmin() || (isVerifiedUser() && existing().employeeUid == request.auth.uid && existing().status == 'Terbit'));
+      allow list: if isVerifiedUser() && ((resource.data.employeeUid == request.auth.uid && resource.data.status == 'Terbit') || isAdmin());
+      allow create, update: if isValidId(payslipId) && isValidPayslip(incoming()) && isAdmin();
+      allow delete: if isValidId(payslipId) && isAdmin();
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isVerifiedUser();
+      allow list: if false;
+      allow create, update: if isValidId(settingId) && isAdmin() && isValidSettings(incoming());
+      allow delete: if isValidId(settingId) && isAdmin();
+    }
+
+    match /test/{docId} {
+      allow get: if isSignedIn();
+    }
+  }
+}
