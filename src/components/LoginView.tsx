@@ -32,21 +32,6 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
     }
   }
 
-  async function handleQuickLogin(demoEmail: string, demoPassword: string) {
-    setIdentifier(demoEmail);
-    setPassword(demoPassword);
-    setError(null);
-    setLoading(true);
-    try {
-      const session = await loginWithCredentials(demoEmail, demoPassword);
-      onAuthenticated(session);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal masuk ke akun demo.');
-    } finally {
-      setLoading(false);
-    }
-  }
-
   async function handleGoogleLogin() {
     setError(null);
     setGoogleLoading(true);
@@ -88,35 +73,6 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
             </p>
           </div>
 
-          <div className="border-t border-slate-800 pt-5 space-y-3">
-            <p className="text-xs font-medium text-slate-400">
-              Akses Akun Demo Cepat
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => handleQuickLogin('admin@nusakerja.id', 'AdminNusa2026!')}
-                className="min-h-[48px] text-left p-3 rounded-lg bg-[#0D1219] border border-slate-700/80 hover:border-[#14B8A6] transition-colors"
-              >
-                <div className="text-sm font-semibold text-slate-100">Admin / HRD</div>
-                <div className="text-xs font-mono text-slate-400 mt-0.5 truncate">
-                  admin@nusakerja.id
-                </div>
-              </button>
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => handleQuickLogin('budi.santoso@nusakerja.id', 'Karyawan2026!')}
-                className="min-h-[48px] text-left p-3 rounded-lg bg-[#0D1219] border border-slate-700/80 hover:border-[#14B8A6] transition-colors"
-              >
-                <div className="text-sm font-semibold text-slate-100">Karyawan (EMP-101)</div>
-                <div className="text-xs font-mono text-slate-400 mt-0.5 truncate">
-                  budi.santoso@nusakerja.id
-                </div>
-              </button>
-            </div>
-          </div>
         </section>
 
         {/* Kolom Form Login */}
