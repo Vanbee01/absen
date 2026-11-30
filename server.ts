@@ -304,7 +304,18 @@ function queryAttendanceWithFilters(filters: {
 
 async function startServer() {
   ensureStorageDirs();
-  getDb();
+  const dbForAudit = getDb();
+  dbForAudit.exec(`
+    CREATE TABLE IF NOT EXISTS record_deletion_audit (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      entity_type TEXT NOT NULL,
+      record_id INTEGER NOT NULL,
+      employee_id INTEGER,
+      deleted_by INTEGER NOT NULL,
+      snapshot_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `);
 
   const app = express();
   app.set('trust proxy', 1);
@@ -767,6 +778,28 @@ async function startServer() {
     return res.json({ records });
   });
 
+  app.delete('/api/attendance/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id < 1) {
+      return res.status(400).json({ error: 'ID absensi tidak valid.' });
+    }
+    const db = getDb();
+    const existing = db.prepare('SELECT * FROM attendance_records WHERE id = ?').get(id) as
+      | Record<string, unknown> | undefined;
+    if (!existing) return res.status(404).json({ error: 'Data absensi tidak ditemukan.' });
+    const now = getJakartaNow();
+    const remove = db.transaction(() => {
+      db.prepare(`INSERT INTO record_deletion_audit
+        (entity_type, record_id, employee_id, deleted_by, snapshot_json, created_at)
+        VALUES ('attendance', ?, ?, ?, ?, ?)`).run(
+          id, Number(existing.employee_id), req.auth!.employeeId, JSON.stringify(existing), now.iso,
+        );
+      db.prepare('DELETE FROM attendance_records WHERE id = ?').run(id);
+    });
+    remove();
+    return res.json({ ok: true, id });
+  });
+
   app.patch('/api/attendance/:id/verify', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
     const schema = z.object({
       verificationStatus: z.enum(['Disetujui', 'Ditolak']),
@@ -899,6 +932,28 @@ async function startServer() {
       .get(Number(resInsert.lastInsertRowid)) as Record<string, unknown>;
 
     return res.status(201).json({ leave: mapLeaveRow(created) });
+  });
+
+  app.delete('/api/leaves/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id < 1) {
+      return res.status(400).json({ error: 'ID pengajuan cuti tidak valid.' });
+    }
+    const db = getDb();
+    const existing = db.prepare('SELECT * FROM leave_requests WHERE id = ?').get(id) as
+      | Record<string, unknown> | undefined;
+    if (!existing) return res.status(404).json({ error: 'Pengajuan izin/cuti tidak ditemukan.' });
+    const now = getJakartaNow();
+    const remove = db.transaction(() => {
+      db.prepare(`INSERT INTO record_deletion_audit
+        (entity_type, record_id, employee_id, deleted_by, snapshot_json, created_at)
+        VALUES ('leave', ?, ?, ?, ?, ?)`).run(
+          id, Number(existing.employee_id), req.auth!.employeeId, JSON.stringify(existing), now.iso,
+        );
+      db.prepare('DELETE FROM leave_requests WHERE id = ?').run(id);
+    });
+    remove();
+    return res.json({ ok: true, id });
   });
 
   app.patch('/api/leaves/:id/review', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
@@ -1662,6 +1717,33 @@ async function startServer() {
       .get(id) as Record<string, unknown>;
 
     return res.json({ payslip: mapPayslipRow(updated) });
+  });
+
+  app.delete('/api/payslips/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    const id = Number(req.params.id);
+    const schema = z.object({ confirmSlipNumber: z.string().min(1).max(100) });
+    const parsed = schema.safeParse(req.body);
+    if (!Number.isSafeInteger(id) || id < 1 || !parsed.success) {
+      return res.status(400).json({ error: 'Konfirmasi penghapusan slip gaji tidak valid.' });
+    }
+    const db = getDb();
+    const existing = db.prepare('SELECT * FROM payslips WHERE id = ?').get(id) as
+      | Record<string, unknown> | undefined;
+    if (!existing) return res.status(404).json({ error: 'Slip gaji tidak ditemukan.' });
+    if (parsed.data.confirmSlipNumber.trim() !== String(existing.slip_number)) {
+      return res.status(400).json({ error: 'Nomor slip tidak cocok. Penghapusan dibatalkan.' });
+    }
+    const now = getJakartaNow();
+    const remove = db.transaction(() => {
+      db.prepare(`INSERT INTO record_deletion_audit
+        (entity_type, record_id, employee_id, deleted_by, snapshot_json, created_at)
+        VALUES ('payslip', ?, ?, ?, ?, ?)`).run(
+          id, Number(existing.employee_id), req.auth!.employeeId, JSON.stringify(existing), now.iso,
+        );
+      db.prepare('DELETE FROM payslips WHERE id = ?').run(id);
+    });
+    remove();
+    return res.json({ ok: true, id, archivedInAudit: true });
   });
 
   app.get('/api/payslips/:id/pdf', requireAuth, async (req: AuthedRequest, res) => {

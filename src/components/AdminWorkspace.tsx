@@ -22,7 +22,10 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   addHoliday,
   deactivateEmployee,
+  deleteAttendanceRecord,
   deleteHoliday,
+  deleteLeaveRequest,
+  deletePayslipRecord,
   downloadAuthenticatedBlob,
   fetchAdminDashboard,
   fetchAttendanceRecords,
@@ -292,6 +295,45 @@ export function AdminWorkspace({
       await loadDashboard();
     } catch (err) {
       setEmpError(err instanceof Error ? err.message : 'Gagal menyimpan data karyawan.');
+    }
+  }
+
+  async function handleDeleteAttendance(rec: AttendanceRecord) {
+    const ok = window.confirm(`Hapus hanya catatan absensi ${rec.employeeName} tanggal ${rec.workDate}? Data karyawan dan catatan lain tidak akan dihapus.`);
+    if (!ok) return;
+    try {
+      await deleteAttendanceRecord(rec.id);
+      setAttRecords((prev) => prev.filter((item) => item.id !== rec.id));
+      await loadDashboard();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : 'Gagal menghapus data absensi.');
+    }
+  }
+
+  async function handleDeleteLeave(lv: LeaveRequestRecord) {
+    const ok = window.confirm(`Hapus hanya pengajuan ${lv.leaveType} milik ${lv.employeeName} tanggal ${lv.startDate} s.d. ${lv.endDate}? Catatan absensi yang sudah terbentuk tidak ikut dihapus.`);
+    if (!ok) return;
+    try {
+      await deleteLeaveRequest(lv.id);
+      setLeaves((prev) => prev.filter((item) => item.id !== lv.id));
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : 'Gagal menghapus pengajuan cuti.');
+    }
+  }
+
+  async function handleDeletePayslip(slip: PayslipRecord) {
+    const warning = slip.status === 'Terbit'
+      ? 'PERINGATAN: Slip ini sudah diterbitkan dan mungkin sudah dilihat/diunduh karyawan. Penghapusan akan menghilangkan akses slip tersebut. Lanjutkan?'
+      : 'Hapus draft slip gaji ini?';
+    if (!window.confirm(`${warning}\n\nKaryawan: ${slip.employeeName}\nPeriode: ${slip.period}\nNomor: ${slip.slipNumber}`)) return;
+    const typed = window.prompt(`Ketik nomor slip persis untuk mengonfirmasi: ${slip.slipNumber}`);
+    if (typed === null) return;
+    try {
+      await deletePayslipRecord(slip.id, typed);
+      setPayslips((prev) => prev.filter((item) => item.id !== slip.id));
+      setPayrollBanner(`Slip ${slip.slipNumber} dihapus. Salinan data tersimpan di audit penghapusan.`);
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : 'Gagal menghapus slip gaji.');
     }
   }
 
@@ -1002,16 +1044,26 @@ export function AdminWorkspace({
                               <StatusLabel value={rec.verificationStatus} />
                             </td>
                             <td className="py-2.5 px-4 text-right">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setReviewingAtt(rec);
-                                  setReviewNote(rec.verificationNote || '');
-                                }}
-                                className="min-h-[36px] px-3 py-1.5 rounded-md border border-slate-700 text-xs font-medium text-slate-200 hover:bg-slate-800"
-                              >
-                                Tinjau
-                              </button>
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setReviewingAtt(rec);
+                                    setReviewNote(rec.verificationNote || '');
+                                  }}
+                                  className="min-h-[36px] px-3 py-1.5 rounded-md border border-slate-700 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                                >
+                                  Tinjau
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteAttendance(rec)}
+                                  aria-label={`Hapus absensi ${rec.employeeName} ${rec.workDate}`}
+                                  className="min-h-[36px] px-3 py-1.5 rounded-md border border-rose-700/70 text-xs font-medium text-rose-300 hover:bg-rose-950/50"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5 inline mr-1" aria-hidden="true" />Hapus
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         ))}
@@ -1093,6 +1145,13 @@ export function AdminWorkspace({
                             </button>
                           </>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteLeave(lv)}
+                          className="min-h-[40px] px-3 py-2 rounded-lg border border-rose-700/70 text-rose-300 text-xs font-medium hover:bg-rose-950/50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5 inline mr-1" aria-hidden="true" />Hapus
+                        </button>
                       </div>
                     </div>
                   ))}
@@ -1288,6 +1347,14 @@ export function AdminWorkspace({
                                   className="min-h-[34px] px-2.5 py-1 rounded-md border border-slate-700 text-xs text-slate-200 hover:bg-slate-800"
                                 >
                                   PDF
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeletePayslip(slip)}
+                                  aria-label={`Hapus slip ${slip.slipNumber}`}
+                                  className="min-h-[34px] px-2.5 py-1 rounded-md border border-rose-700/70 text-xs text-rose-300 hover:bg-rose-950/50"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5 inline mr-1" aria-hidden="true" />Hapus
                                 </button>
                                 {slip.status === 'Draft' && (
                                   <button
