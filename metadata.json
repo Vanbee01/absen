@@ -1,5 +1,5 @@
 {
-  "name": "NusaKerja — Manajemen Absensi & Penggajian Karyawan",
+  "name": "Tangcity Mall — Sistem Absensi & Penggajian",
   "description": "Aplikasi manajemen absensi karyawan berbasis foto kamera langsung dan geofencing serta perhitungan dan distribusi slip gaji PDF.",
   "requestFramePermissions": ["camera", "geolocation"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
