@@ -58,10 +58,10 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
           <div className="space-y-4">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-lg bg-[#14B8A6] text-[#042F2E] font-display font-bold text-lg flex items-center justify-center">
-                NK
+                TM
               </div>
               <span className="font-display font-bold text-xl tracking-tight text-slate-100">
-                NusaKerja
+                Tangcity Mall
               </span>
             </div>
 
@@ -96,7 +96,7 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
                 autoComplete="username"
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
-                placeholder="contoh: budi.santoso@nusakerja.id atau EMP-101"
+                placeholder="contoh: nama@perusahaan.com atau EMP-101"
                 className="w-full min-h-[44px] px-3.5 py-2.5 rounded-lg bg-[#0D1219] border border-slate-700 text-slate-100 placeholder:text-slate-500 text-sm focus:border-[#14B8A6] focus:outline-none"
               />
             </div>
