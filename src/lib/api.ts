@@ -235,6 +235,40 @@ export async function deactivateEmployee(id: number): Promise<{ ok: boolean }> {
   return apiRequest(`/api/employees/${id}`, { method: 'DELETE' });
 }
 
+export interface EmployeeDeletionImpact {
+  employee: {
+    id: number;
+    nik: string;
+    fullName: string;
+    email: string;
+    role: UserRole;
+  };
+  attendanceCount: number;
+  leaveCount: number;
+  payslipCount: number;
+  publishedPayslipCount: number;
+  draftPayslipCount: number;
+  notificationCount: number;
+  reviewedLeaveCount: number;
+  fileCount: number;
+}
+
+export async function fetchEmployeeDeletionImpact(
+  id: number,
+): Promise<{ impact: EmployeeDeletionImpact; isSelf: boolean }> {
+  return apiRequest(`/api/employees/${id}/deletion-impact`);
+}
+
+export async function deleteEmployeePermanently(
+  id: number,
+  confirmNik: string,
+): Promise<{ ok: boolean; result: EmployeeDeletionImpact & { filesRemoved: number } }> {
+  return apiRequest(`/api/employees/${id}/permanent`, {
+    method: 'DELETE',
+    body: JSON.stringify({ confirmNik }),
+  });
+}
+
 export async function fetchPayslips(period?: string): Promise<{ payslips: PayslipRecord[] }> {
   const qs = period ? `?period=${encodeURIComponent(period)}` : '';
   return apiRequest(`/api/payslips${qs}`);

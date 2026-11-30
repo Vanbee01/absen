@@ -215,3 +215,29 @@ export function ensureSeedSamplePhoto(
   fs.writeFileSync(target, png);
   return filename;
 }
+
+/**
+ * Menghapus berkas privat (foto absensi / lampiran izin) dari disk. Dipanggil HANYA setelah
+ * transaksi database berhasil di-commit. Kegagalan hapus berkas tidak membatalkan apa pun
+ * (berkas yatim di disk tidak berbahaya, sedangkan baris DB yang sudah terhapus tidak bisa dibatalkan).
+ * Mengembalikan jumlah berkas yang berhasil dihapus.
+ */
+export function deletePrivateAssets(
+  kind: 'photo' | 'attachment',
+  filenames: string[],
+): number {
+  const baseDir = kind === 'photo' ? PHOTOS_DIR : ATTACHMENTS_DIR;
+  let removed = 0;
+  for (const filename of new Set(filenames)) {
+    if (!/^[a-zA-Z0-9_.\-]+$/.test(filename)) continue;
+    const resolved = path.resolve(baseDir, filename);
+    if (!resolved.startsWith(baseDir + path.sep)) continue;
+    try {
+      fs.unlinkSync(resolved);
+      removed += 1;
+    } catch {
+      // abaikan: berkas sudah tidak ada atau tidak dapat dihapus
+    }
+  }
+  return removed;
+}

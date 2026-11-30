@@ -16,6 +16,11 @@ import {
 } from './src/server/auth.ts';
 import { getDb, getJakartaNow } from './src/server/database.ts';
 import {
+  deleteEmployeePermanently,
+  EmployeeDeletionError,
+  getEmployeeDeletionImpact,
+} from './src/server/employee-deletion.ts';
+import {
   generateAttendanceCsv,
   generateAttendanceExcelHtml,
   generateAttendanceReportPdfBuffer,
@@ -1296,6 +1301,63 @@ async function startServer() {
     db.prepare('UPDATE employees SET is_active = 0 WHERE id = ?').run(id);
     return res.json({ ok: true });
   });
+
+  // Pratinjau dampak penghapusan permanen (read-only).
+  app.get(
+    '/api/employees/:id/deletion-impact',
+    requireAuth,
+    requireAdmin,
+    (req: AuthedRequest, res) => {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ error: 'ID karyawan tidak valid.' });
+      }
+      const impact = getEmployeeDeletionImpact(getDb(), id);
+      if (!impact) {
+        return res.status(404).json({ error: 'Data karyawan tidak ditemukan.' });
+      }
+      return res.json({ impact, isSelf: id === req.auth!.employeeId });
+    },
+  );
+
+  // Hapus permanen karyawan + absensi, izin/cuti, slip gaji, notifikasi (satu transaksi).
+  const deleteEmployeeSchema = z.object({ confirmNik: z.string().min(1).max(64) });
+  app.delete(
+    '/api/employees/:id/permanent',
+    requireAuth,
+    requireAdmin,
+    (req: AuthedRequest, res) => {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ error: 'ID karyawan tidak valid.' });
+      }
+      const parsed = deleteEmployeeSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res
+          .status(400)
+          .json({ error: 'Konfirmasi NIK wajib diisi untuk menghapus karyawan.' });
+      }
+      const actor = getEmployeeById(req.auth!.employeeId);
+      try {
+        const result = deleteEmployeePermanently(getDb(), {
+          employeeId: id,
+          actorId: req.auth!.employeeId,
+          actorName: actor?.fullName ?? req.auth!.email,
+          confirmNik: parsed.data.confirmNik,
+          nowIso: getJakartaNow().iso,
+        });
+        return res.json({ ok: true, result });
+      } catch (err) {
+        if (err instanceof EmployeeDeletionError) {
+          return res.status(err.status).json({ error: err.message });
+        }
+        console.error('Gagal menghapus karyawan:', err);
+        return res
+          .status(500)
+          .json({ error: 'Terjadi kesalahan server. Tidak ada data yang dihapus.' });
+      }
+    },
+  );
 
   // --- PAYSLIPS ---
   app.get('/api/payslips', requireAuth, (req: AuthedRequest, res) => {

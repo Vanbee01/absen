@@ -13,6 +13,7 @@ import {
   Settings,
   SlidersHorizontal,
   Trash2,
+  UserX,
   Users,
   Wallet,
   X,
@@ -55,6 +56,7 @@ import type {
   SalaryType,
   UserRole,
 } from '../shared/types';
+import { DeleteEmployeeDialog } from './DeleteEmployeeDialog';
 import { PayrollSettingsPanel } from './PayrollSettingsPanel';
 import { PayslipModal } from './PayslipModal';
 import { StatusLabel } from './StatusLabel';
@@ -111,6 +113,8 @@ export function AdminWorkspace({
     allowancePosition: 300000,
   });
   const [empError, setEmpError] = useState<string | null>(null);
+  const [deletingEmp, setDeletingEmp] = useState<EmployeeProfile | null>(null);
+  const [empBanner, setEmpBanner] = useState<string | null>(null);
 
   // Monitoring
   const [attRecords, setAttRecords] = useState<AttendanceRecord[]>([]);
@@ -699,6 +703,23 @@ export function AdminWorkspace({
                 </button>
               </div>
 
+              {empBanner && (
+                <div
+                  role="status"
+                  className="flex items-start justify-between gap-3 text-sm text-emerald-200 bg-emerald-950/40 border border-emerald-900 rounded-lg p-3"
+                >
+                  <span>{empBanner}</span>
+                  <button
+                    type="button"
+                    onClick={() => setEmpBanner(null)}
+                    aria-label="Tutup pemberitahuan"
+                    className="text-emerald-300 hover:text-white"
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+
               <div className="relative max-w-sm">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
                 <input
@@ -764,17 +785,32 @@ export function AdminWorkspace({
                                 <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
                               {emp.id !== user.id && (
-                                <button
-                                  type="button"
-                                  aria-label={`Nonaktifkan ${emp.fullName}`}
-                                  onClick={async () => {
-                                    await deactivateEmployee(emp.id);
-                                    loadEmployees();
-                                  }}
-                                  className="min-h-[36px] min-w-[36px] rounded-md border border-slate-700 text-rose-400 hover:bg-rose-950/50 flex items-center justify-center"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    aria-label={`Nonaktifkan ${emp.fullName}`}
+                                    title="Nonaktifkan (data tetap tersimpan)"
+                                    onClick={async () => {
+                                      await deactivateEmployee(emp.id);
+                                      loadEmployees();
+                                    }}
+                                    className="min-h-[36px] min-w-[36px] rounded-md border border-slate-700 text-amber-400 hover:bg-amber-950/40 flex items-center justify-center"
+                                  >
+                                    <UserX className="w-3.5 h-3.5" aria-hidden="true" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={`Hapus Karyawan ${emp.fullName}`}
+                                    onClick={() => {
+                                      setEmpBanner(null);
+                                      setDeletingEmp(emp);
+                                    }}
+                                    className="min-h-[36px] px-3 rounded-md border border-rose-900 text-rose-300 text-xs font-semibold hover:bg-rose-950/50 inline-flex items-center gap-1.5"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                    <span>Hapus Karyawan</span>
+                                  </button>
+                                </>
                               )}
                             </div>
                           </td>
@@ -1561,6 +1597,19 @@ export function AdminWorkspace({
           )}
         </div>
       </main>
+
+      {deletingEmp && (
+        <DeleteEmployeeDialog
+          employee={deletingEmp}
+          onClose={() => setDeletingEmp(null)}
+          onDeleted={(message) => {
+            setDeletingEmp(null);
+            setEmpBanner(message);
+            loadEmployees();
+            loadDashboard();
+          }}
+        />
+      )}
 
       {/* MODAL: Tambah / Edit Karyawan */}
       {empModalOpen && (

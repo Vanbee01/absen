@@ -7,6 +7,7 @@
 --   employees (1) ──< (N) leave_requests
 --   employees (1) ──< (N) payslips
 --   employees (1) ──< (N) notifications
+--   employee_deletion_log [jejak audit penghapusan karyawan, tanpa FK]
 --   company_settings (1) [konfigurasi global kantor, geofence, jam kerja, komponen]
 --   holidays (N) [daftar hari libur nasional / perusahaan]
 -- ============================================================================
@@ -148,4 +149,20 @@ CREATE TABLE IF NOT EXISTS notifications (
   message TEXT NOT NULL,
   is_read INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
+);
+
+-- Jejak audit penghapusan karyawan. Sengaja TANPA foreign key ke employees agar tetap
+-- ada setelah karyawan dihapus. Hanya menyimpan NIK, nama, dan jumlah data yang dihapus.
+CREATE TABLE IF NOT EXISTS employee_deletion_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  deleted_employee_id INTEGER NOT NULL,
+  deleted_nik TEXT NOT NULL,
+  deleted_name TEXT NOT NULL,
+  deleted_by_employee_id INTEGER NOT NULL,
+  deleted_by_name TEXT NOT NULL,
+  attendance_count INTEGER NOT NULL DEFAULT 0,
+  leave_count INTEGER NOT NULL DEFAULT 0,
+  payslip_count INTEGER NOT NULL DEFAULT 0,
+  notification_count INTEGER NOT NULL DEFAULT 0,
+  deleted_at TEXT NOT NULL
 );
