@@ -153,7 +153,7 @@ function seedInitialData(db: DatabaseSync): void {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       1,
-      'PT Nusantara Kerja Mandiri',
+      'Tangcity Mall',
       'Jl. Jend. Sudirman Kav. 52-53, Jakarta Selatan',
       '08:00',
       '17:00',
@@ -179,6 +179,8 @@ function seedInitialData(db: DatabaseSync): void {
       now.iso,
     );
   }
+
+  db.prepare("UPDATE company_settings SET company_name = 'Tangcity Mall' WHERE company_name = 'PT Nusantara Kerja Mandiri'").run();
 
   const holidayCount = db
     .prepare('SELECT COUNT(*) as cnt FROM holidays')
