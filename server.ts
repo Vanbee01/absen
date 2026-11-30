@@ -788,15 +788,19 @@ async function startServer() {
       | Record<string, unknown> | undefined;
     if (!existing) return res.status(404).json({ error: 'Data absensi tidak ditemukan.' });
     const now = getJakartaNow();
-    const remove = db.transaction(() => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
       db.prepare(`INSERT INTO record_deletion_audit
         (entity_type, record_id, employee_id, deleted_by, snapshot_json, created_at)
         VALUES ('attendance', ?, ?, ?, ?, ?)`).run(
           id, Number(existing.employee_id), req.auth!.employeeId, JSON.stringify(existing), now.iso,
         );
       db.prepare('DELETE FROM attendance_records WHERE id = ?').run(id);
-    });
-    remove();
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
     return res.json({ ok: true, id });
   });
 
@@ -944,15 +948,19 @@ async function startServer() {
       | Record<string, unknown> | undefined;
     if (!existing) return res.status(404).json({ error: 'Pengajuan izin/cuti tidak ditemukan.' });
     const now = getJakartaNow();
-    const remove = db.transaction(() => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
       db.prepare(`INSERT INTO record_deletion_audit
         (entity_type, record_id, employee_id, deleted_by, snapshot_json, created_at)
         VALUES ('leave', ?, ?, ?, ?, ?)`).run(
           id, Number(existing.employee_id), req.auth!.employeeId, JSON.stringify(existing), now.iso,
         );
       db.prepare('DELETE FROM leave_requests WHERE id = ?').run(id);
-    });
-    remove();
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
     return res.json({ ok: true, id });
   });
 
@@ -1734,15 +1742,19 @@ async function startServer() {
       return res.status(400).json({ error: 'Nomor slip tidak cocok. Penghapusan dibatalkan.' });
     }
     const now = getJakartaNow();
-    const remove = db.transaction(() => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
       db.prepare(`INSERT INTO record_deletion_audit
         (entity_type, record_id, employee_id, deleted_by, snapshot_json, created_at)
         VALUES ('payslip', ?, ?, ?, ?, ?)`).run(
           id, Number(existing.employee_id), req.auth!.employeeId, JSON.stringify(existing), now.iso,
         );
       db.prepare('DELETE FROM payslips WHERE id = ?').run(id);
-    });
-    remove();
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
     return res.json({ ok: true, id, archivedInAudit: true });
   });
 
