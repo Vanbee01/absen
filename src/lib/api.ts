@@ -62,15 +62,17 @@ export interface AuthSessionResponse {
   user: EmployeeProfile;
   settings: CompanySettings;
   effectivePhotoMode: RequiredPhotoMode;
+  company?: { id: number; name: string; slug: string };
 }
 
 export async function loginWithCredentials(
   identifier: string,
   password: string,
+  companySlug = 'tangcity-mall',
 ): Promise<AuthSessionResponse> {
   const data = await apiRequest<AuthSessionResponse>('/api/auth/login', {
     method: 'POST',
-    body: JSON.stringify({ identifier, password }),
+    body: JSON.stringify({ identifier, password, companySlug }),
   });
   setAuthToken(data.token);
   return data;
@@ -78,10 +80,25 @@ export async function loginWithCredentials(
 
 export async function loginWithFirebaseToken(
   idToken: string,
+  companySlug = 'tangcity-mall',
 ): Promise<AuthSessionResponse> {
   const data = await apiRequest<AuthSessionResponse>('/api/auth/firebase', {
     method: 'POST',
-    body: JSON.stringify({ idToken }),
+    body: JSON.stringify({ idToken, companySlug }),
+  });
+  setAuthToken(data.token);
+  return data;
+}
+
+export async function registerCompany(input: {
+  companyName: string;
+  ownerName: string;
+  email: string;
+  password: string;
+}): Promise<AuthSessionResponse> {
+  const data = await apiRequest<AuthSessionResponse>('/api/auth/register-company', {
+    method: 'POST',
+    body: JSON.stringify(input),
   });
   setAuthToken(data.token);
   return data;
