@@ -4,6 +4,8 @@ import type {
   DashboardSummary,
   EmployeeProfile,
   HolidayRecord,
+  ShiftScheduleRecord,
+  ShiftType,
   LeaveRequestRecord,
   NotificationRecord,
   PayslipRecord,
@@ -105,6 +107,14 @@ export async function fetchTodayAttendance(): Promise<{
   todayRecord: AttendanceRecord | null;
   effectivePhotoMode: RequiredPhotoMode;
   holiday: { date: string; description: string } | null;
+  shiftSchedule: {
+    id: number;
+    shiftName: string;
+    shiftStart: string;
+    shiftEnd: string;
+    isDayOff: boolean;
+    notes: string | null;
+  } | null;
   settings: CompanySettings;
 }> {
   return apiRequest('/api/attendance/today');
@@ -391,6 +401,30 @@ export async function addHoliday(
 
 export async function deleteHoliday(id: number): Promise<{ ok: boolean }> {
   return apiRequest(`/api/holidays/${id}`, { method: 'DELETE' });
+}
+
+export async function fetchShiftSchedules(month: string): Promise<{
+  schedules: ShiftScheduleRecord[];
+}> {
+  return apiRequest(`/api/shifts?month=${encodeURIComponent(month)}`);
+}
+
+export async function saveShiftSchedule(payload: {
+  employeeId: number;
+  workDate: string;
+  shiftType: ShiftType;
+  shiftStart: string;
+  shiftEnd: string;
+  notes?: string;
+}): Promise<{ schedule: ShiftScheduleRecord }> {
+  return apiRequest('/api/shifts', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteShiftSchedule(id: number): Promise<{ ok: boolean }> {
+  return apiRequest(`/api/shifts/${id}`, { method: 'DELETE' });
 }
 
 export async function fetchNotifications(): Promise<{

@@ -559,6 +559,17 @@ async function startServer() {
     const holiday = db
       .prepare('SELECT * FROM holidays WHERE holiday_date = ?')
       .get(now.date) as { holiday_date: string; description: string } | undefined;
+    const shiftRow = db.prepare(
+      'SELECT * FROM employee_shift_schedules WHERE employee_id = ? AND work_date = ? LIMIT 1',
+    ).get(emp.id, now.date) as Record<string, unknown> | undefined;
+    const shiftSchedule = shiftRow ? {
+      id: Number(shiftRow.id),
+      shiftName: String(shiftRow.shift_name),
+      shiftStart: String(shiftRow.shift_start),
+      shiftEnd: String(shiftRow.shift_end),
+      isDayOff: Number(shiftRow.is_day_off) === 1,
+      notes: shiftRow.notes ? String(shiftRow.notes) : null,
+    } : null;
 
     return res.json({
       serverDate: now.date,
@@ -567,6 +578,7 @@ async function startServer() {
       todayRecord: row ? mapAttendanceRow(row) : null,
       effectivePhotoMode: resolveEffectivePhotoMode(emp, settings),
       holiday: holiday ? { date: holiday.holiday_date, description: holiday.description } : null,
+      shiftSchedule,
       settings,
     });
   });
@@ -601,6 +613,19 @@ async function startServer() {
 
     const db = getDb();
     const now = getJakartaNow();
+    const assignedShift = db.prepare(
+      'SELECT shift_name, shift_start, shift_end, is_day_off FROM employee_shift_schedules WHERE employee_id = ? AND work_date = ? LIMIT 1',
+    ).get(emp.id, now.date) as { shift_name: string; shift_start: string; shift_end: string; is_day_off: number } | undefined;
+    const holidayToday = db.prepare(
+      'SELECT description FROM holidays WHERE holiday_date = ? LIMIT 1',
+    ).get(now.date) as { description: string } | undefined;
+    if (assignedShift?.is_day_off === 1) {
+      return res.status(403).json({ error: 'Hari ini Anda dijadwalkan libur. Hubungi Admin/HRD jika jadwal perlu diubah.' });
+    }
+    if (holidayToday && !assignedShift) {
+      return res.status(403).json({ error: `Hari ini libur perusahaan: ${holidayToday.description}. Hubungi Admin/HRD jika Anda dijadwalkan masuk.` });
+    }
+    const effectiveShiftStart = assignedShift?.shift_start || emp.shiftStart;
     const existing = db
       .prepare('SELECT id FROM attendance_records WHERE employee_id = ? AND work_date = ?')
       .get(emp.id, now.date);
@@ -626,7 +651,7 @@ async function startServer() {
     );
     const classification = classifyCheckInStatus(
       now.hhmm,
-      emp.shiftStart,
+      effectiveShiftStart,
       settings.lateToleranceMinutes,
     );
 
@@ -1912,6 +1937,108 @@ async function startServer() {
   app.delete('/api/holidays/:id', requireAuth, requireAdmin, (req, res) => {
     const db = getDb();
     db.prepare('DELETE FROM holidays WHERE id = ?').run(Number(req.params.id));
+    return res.json({ ok: true });
+  });
+
+  // --- EMPLOYEE SHIFT SCHEDULES ---
+  app.get('/api/shifts/today', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const now = getJakartaNow();
+    const row = db.prepare(
+      `SELECT * FROM employee_shift_schedules WHERE employee_id = ? AND work_date = ? LIMIT 1`,
+    ).get(req.auth!.employeeId, now.date) as Record<string, unknown> | undefined;
+    if (!row) return res.json({ schedule: null });
+    return res.json({ schedule: {
+      id: Number(row.id),
+      employeeId: Number(row.employee_id),
+      workDate: String(row.work_date),
+      shiftType: Number(row.is_day_off) === 1 ? 'libur' : (String(row.shift_name).toLowerCase().includes('siang') ? 'siang' : 'pagi'),
+      shiftName: String(row.shift_name),
+      shiftStart: String(row.shift_start),
+      shiftEnd: String(row.shift_end),
+      isDayOff: Number(row.is_day_off) === 1,
+      notes: row.notes ? String(row.notes) : null,
+    } });
+  });
+
+  app.get('/api/shifts', requireAuth, requireAdmin, (req, res) => {
+    const month = typeof req.query.month === 'string' ? req.query.month : '';
+    if (!/^\d{4}-\d{2}$/.test(month)) {
+      return res.status(400).json({ error: 'Periode jadwal tidak valid.' });
+    }
+    const rows = getDb().prepare(
+      `SELECT s.*, e.full_name AS employee_name, e.nik AS employee_nik
+       FROM employee_shift_schedules s
+       JOIN employees e ON e.id = s.employee_id
+       WHERE substr(s.work_date, 1, 7) = ?
+       ORDER BY s.work_date ASC, e.full_name COLLATE NOCASE ASC`,
+    ).all(month) as Array<Record<string, unknown>>;
+    return res.json({ schedules: rows.map((row) => ({
+      id: Number(row.id),
+      employeeId: Number(row.employee_id),
+      employeeName: String(row.employee_name),
+      employeeNik: String(row.employee_nik),
+      workDate: String(row.work_date),
+      shiftType: Number(row.is_day_off) === 1 ? 'libur' : (String(row.shift_name).toLowerCase().includes('siang') ? 'siang' : 'pagi'),
+      shiftName: String(row.shift_name),
+      shiftStart: String(row.shift_start),
+      shiftEnd: String(row.shift_end),
+      isDayOff: Number(row.is_day_off) === 1,
+      notes: row.notes ? String(row.notes) : null,
+    })) });
+  });
+
+  app.post('/api/shifts', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    const schema = z.object({
+      employeeId: z.number().int().positive(),
+      workDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      shiftType: z.enum(['pagi', 'siang', 'libur']),
+      shiftStart: z.string().regex(/^\d{2}:\d{2}$/),
+      shiftEnd: z.string().regex(/^\d{2}:\d{2}$/),
+      notes: z.string().max(240).optional().default(''),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Data jadwal shift tidak valid.' });
+    const d = parsed.data;
+    const db = getDb();
+    const employee = db.prepare(
+      `SELECT id, full_name, nik FROM employees WHERE id = ? AND is_active = 1 AND role = 'employee'`,
+    ).get(d.employeeId) as { id: number; full_name: string; nik: string } | undefined;
+    if (!employee) return res.status(404).json({ error: 'Karyawan aktif tidak ditemukan.' });
+    const shiftName = d.shiftType === 'libur' ? 'Libur' : d.shiftType === 'pagi' ? 'Shift Pagi' : 'Shift Siang';
+    const shiftStart = d.shiftType === 'libur' ? '00:00' : d.shiftStart;
+    const shiftEnd = d.shiftType === 'libur' ? '00:00' : d.shiftEnd;
+    const now = getJakartaNow();
+    db.prepare(
+      `INSERT INTO employee_shift_schedules
+        (employee_id, work_date, shift_name, shift_start, shift_end, is_day_off, notes, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(employee_id, work_date) DO UPDATE SET
+        shift_name = excluded.shift_name,
+        shift_start = excluded.shift_start,
+        shift_end = excluded.shift_end,
+        is_day_off = excluded.is_day_off,
+        notes = excluded.notes,
+        created_by = excluded.created_by,
+        updated_at = excluded.updated_at`,
+    ).run(employee.id, d.workDate, shiftName, shiftStart, shiftEnd, d.shiftType === 'libur' ? 1 : 0,
+      d.notes.trim(), req.auth!.employeeId, now.iso, now.iso);
+    const row = db.prepare(
+      `SELECT id FROM employee_shift_schedules WHERE employee_id = ? AND work_date = ?`,
+    ).get(employee.id, d.workDate) as { id: number };
+    return res.status(200).json({ schedule: {
+      id: Number(row.id), employeeId: employee.id, employeeName: employee.full_name,
+      employeeNik: employee.nik, workDate: d.workDate, shiftType: d.shiftType,
+      shiftName, shiftStart, shiftEnd, isDayOff: d.shiftType === 'libur',
+      notes: d.notes.trim() || null,
+    } });
+  });
+
+  app.delete('/api/shifts/:id', requireAuth, requireAdmin, (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ error: 'ID jadwal tidak valid.' });
+    const result = getDb().prepare('DELETE FROM employee_shift_schedules WHERE id = ?').run(id);
+    if (Number(result.changes) === 0) return res.status(404).json({ error: 'Jadwal tidak ditemukan.' });
     return res.json({ ok: true });
   });
 

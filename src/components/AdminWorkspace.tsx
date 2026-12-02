@@ -1,5 +1,6 @@
 import {
   CalendarCheck,
+  CalendarDays,
   Check,
   Download,
   ExternalLink,
@@ -63,6 +64,7 @@ import { DeleteEmployeeDialog } from './DeleteEmployeeDialog';
 import { PayrollSettingsPanel } from './PayrollSettingsPanel';
 import { PayslipModal } from './PayslipModal';
 import { StatusLabel } from './StatusLabel';
+import { ShiftSchedulePanel } from './ShiftSchedulePanel';
 
 type AdminTab =
   | 'dashboard'
@@ -70,6 +72,7 @@ type AdminTab =
   | 'monitoring'
   | 'izin'
   | 'penggajian'
+  | 'jadwal'
   | 'pengaturan';
 
 interface AdminWorkspaceProps {
@@ -430,6 +433,7 @@ export function AdminWorkspace({
     { id: 'monitoring', label: 'Monitoring', icon: CalendarCheck },
     { id: 'izin', label: 'Izin & Cuti', icon: FileSpreadsheet },
     { id: 'penggajian', label: 'Penggajian', icon: Wallet },
+    { id: 'jadwal', label: 'Jadwal Shift', icon: CalendarDays },
     { id: 'pengaturan', label: 'Pengaturan', icon: Settings },
   ];
 
@@ -1376,6 +1380,9 @@ export function AdminWorkspace({
               )}
             </section>
           )}
+
+          {/* JADWAL SHIFT */}
+          {activeTab === 'jadwal' && <ShiftSchedulePanel />}
 
           {/* PENGATURAN SISTEM */}
           {activeTab === 'pengaturan' && (

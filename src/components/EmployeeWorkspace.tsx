@@ -63,6 +63,9 @@ export function EmployeeWorkspace({
   const [serverTime, setServerTime] = useState<string>('');
   const [todayRecord, setTodayRecord] = useState<AttendanceRecord | null>(null);
   const [holidayNote, setHolidayNote] = useState<string | null>(null);
+  const [todayShiftSchedule, setTodayShiftSchedule] = useState<{
+    shiftName: string; shiftStart: string; shiftEnd: string; isDayOff: boolean; notes: string | null;
+  } | null>(null);
   const [todayLoading, setTodayLoading] = useState(true);
   const [todayError, setTodayError] = useState<string | null>(null);
   const [actionBanner, setActionBanner] = useState<string | null>(null);
@@ -111,6 +114,7 @@ export function EmployeeWorkspace({
       setServerTime(todayRes.serverTimeHHMM);
       setTodayRecord(todayRes.todayRecord);
       setHolidayNote(todayRes.holiday ? todayRes.holiday.description : null);
+      setTodayShiftSchedule(todayRes.shiftSchedule);
       setNotifications(notifRes.notifications);
     } catch (err) {
       setTodayError(err instanceof Error ? err.message : 'Gagal memuat status absensi hari ini.');
@@ -325,7 +329,7 @@ export function EmployeeWorkspace({
                     Absensi Harian
                   </h1>
                   <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
-                    {user.shiftName} ({user.shiftStart}–{user.shiftEnd}) · Tol. {settings.lateToleranceMinutes} mnt
+                    {(todayShiftSchedule?.shiftName || user.shiftName)} ({todayShiftSchedule && !todayShiftSchedule.isDayOff ? `${todayShiftSchedule.shiftStart}–${todayShiftSchedule.shiftEnd}` : `${user.shiftStart}–${user.shiftEnd}`}) · Tol. {settings.lateToleranceMinutes} mnt
                   </p>
                 </div>
                 <div className="bg-[#141B24] border border-slate-800 rounded-lg px-3 py-2 flex items-center gap-2 shrink-0">
@@ -356,7 +360,14 @@ export function EmployeeWorkspace({
 
               {holidayNote && (
                 <div className="bg-[#141B24] border border-sky-800/60 rounded-xl p-4 text-sm text-sky-300">
-                  Hari Libur Terdaftar: <strong>{holidayNote}</strong>
+                  Hari Libur Perusahaan: <strong>{holidayNote}</strong>
+                  {todayShiftSchedule && !todayShiftSchedule.isDayOff && <span className="block mt-1 text-xs">Anda tetap dijadwalkan masuk hari ini.</span>}
+                </div>
+              )}
+              {todayShiftSchedule?.isDayOff && (
+                <div className="bg-[#141B24] border border-amber-700/60 rounded-xl p-4 text-sm text-amber-200">
+                  Anda dijadwalkan <strong>LIBUR</strong> hari ini.
+                  {todayShiftSchedule.notes && <span className="block mt-1 text-xs text-amber-100/80">{todayShiftSchedule.notes}</span>}
                 </div>
               )}
 
@@ -414,7 +425,13 @@ export function EmployeeWorkspace({
                   </div>
 
                   {/* Aksi Kamera Masuk / Pulang */}
-                  {!todayRecord || !todayRecord.checkInAt ? (
+                  {(todayShiftSchedule?.isDayOff || (holidayNote && !todayShiftSchedule)) ? (
+                    <div className="bg-[#141B24] border border-slate-800 rounded-xl p-6 text-center space-y-2">
+                      <CalendarDays className="w-8 h-8 text-amber-300 mx-auto" aria-hidden="true" />
+                      <h2 className="text-base font-semibold text-slate-100">Tidak Ada Jadwal Masuk</h2>
+                      <p className="text-sm text-slate-400">Absensi dinonaktifkan karena Anda sedang libur.</p>
+                    </div>
+                  ) : !todayRecord || !todayRecord.checkInAt ? (
                     <CameraAttendanceCard
                       actionType="check-in"
                       requiredPhotoMode={effectivePhotoMode}
