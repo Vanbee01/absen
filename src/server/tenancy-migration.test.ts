@@ -27,7 +27,8 @@ function createLegacyDatabase(): DatabaseSync {
     CREATE TABLE employee_deletion_log (id INTEGER PRIMARY KEY);
     INSERT INTO employees (id, role, created_at)
       VALUES (7, 'admin', '2026-01-01T00:00:00.000Z'),
-             (8, 'employee', '2026-01-02T00:00:00.000Z');
+             (8, 'employee', '2026-01-02T00:00:00.000Z'),
+             (9, 'admin', '2026-01-03T00:00:00.000Z');
     INSERT INTO company_settings (id, company_name) VALUES (1, 'Tangcity Mall');
     INSERT INTO attendance_records (id, work_date) VALUES (91, '2026-01-01');
   `);
@@ -59,6 +60,7 @@ test('assigns all legacy records to Tangcity Mall and preserves primary keys', (
     assert.deepEqual(memberships, [
       { employee_id: 7, role: 'owner' },
       { employee_id: 8, role: 'employee' },
+      { employee_id: 9, role: 'hrd' },
     ]);
   } finally {
     db.close();
@@ -77,7 +79,7 @@ test('is safe to run repeatedly without duplicating companies or memberships', (
     );
     assert.equal(
       (db.prepare('SELECT COUNT(*) AS count FROM company_memberships').get() as { count: number }).count,
-      2,
+      3,
     );
   } finally {
     db.close();
