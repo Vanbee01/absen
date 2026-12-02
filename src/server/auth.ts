@@ -4,6 +4,7 @@ import { initializeApp, getApps } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
 import type { UserRole } from '../shared/types.ts';
+import { getCompanyContext } from './tenant-context.ts';
 
 if (!getApps().length && firebaseConfig.projectId) {
   initializeApp({
@@ -105,15 +106,16 @@ export function signAssetPath(
   filename: string,
   ownerEmployeeId: number,
   ttlSeconds = 60 * 30,
+  companyId = getCompanyContext(),
 ): string {
   const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
-  const message = `${kind}:${filename}:${ownerEmployeeId}:${exp}`;
+  const message = `${kind}:${companyId}:${filename}:${ownerEmployeeId}:${exp}`;
   const sig = crypto
     .createHmac('sha256', RUNTIME_JWT_SECRET)
     .update(message)
     .digest('hex');
   const route = kind === 'photo' ? '/api/photos' : '/api/attachments';
-  return `${route}/${encodeURIComponent(filename)}?owner=${ownerEmployeeId}&exp=${exp}&sig=${sig}`;
+  return `${route}/${encodeURIComponent(filename)}?owner=${ownerEmployeeId}&company=${companyId}&exp=${exp}&sig=${sig}`;
 }
 
 export function verifyAssetSignature(
@@ -122,11 +124,12 @@ export function verifyAssetSignature(
   ownerEmployeeId: number,
   exp: number,
   sig: string,
+  companyId = 1,
 ): boolean {
   if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) {
     return false;
   }
-  const message = `${kind}:${filename}:${ownerEmployeeId}:${exp}`;
+  const message = `${kind}:${companyId}:${filename}:${ownerEmployeeId}:${exp}`;
   const expected = crypto
     .createHmac('sha256', RUNTIME_JWT_SECRET)
     .update(message)
