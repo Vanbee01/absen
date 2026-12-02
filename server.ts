@@ -14,7 +14,8 @@ import {
   verifyJwt,
   verifyPassword,
 } from './src/server/auth.ts';
-import { getDb, getJakartaNow } from './src/server/database.ts';
+import { createCompanyWorkspaceDatabase, getCompanyRegistryDb, getDb, getJakartaNow } from './src/server/database.ts';
+import { runWithCompanyContext } from './src/server/tenant-context.ts';
 import { resolveGoogleSignIn } from './src/server/google-identity.ts';
 import {
   deleteEmployeePermanently,
@@ -60,6 +61,7 @@ interface AuthContext {
   uid: string;
   email: string;
   role: UserRole;
+  companyId: number;
 }
 
 interface AuthedRequest extends express.Request {
@@ -360,17 +362,30 @@ async function startServer() {
     if (!payload) {
       return res.status(401).json({ error: 'Token sesi tidak valid atau sudah kedaluwarsa.' });
     }
-    const emp = getEmployeeById(payload.sub);
-    if (!emp) {
-      return res.status(401).json({ error: 'Akun karyawan tidak ditemukan atau nonaktif.' });
+    const companyId = Number(payload.companyId ?? 1);
+    if (!Number.isSafeInteger(companyId) || companyId < 1) {
+      return res.status(401).json({ error: 'Workspace pada sesi tidak valid.' });
     }
-    req.auth = {
-      employeeId: emp.id,
-      uid: emp.uid,
-      email: emp.email,
-      role: emp.role,
-    };
-    next();
+    const company = getCompanyRegistryDb()
+      .prepare("SELECT id FROM companies WHERE id = ? AND status = 'active'")
+      .get(companyId) as { id: number } | undefined;
+    if (!company) {
+      return res.status(403).json({ error: 'Workspace perusahaan tidak aktif.' });
+    }
+    return runWithCompanyContext(companyId, () => {
+      const emp = getEmployeeById(payload.sub);
+      if (!emp) {
+        return res.status(401).json({ error: 'Akun karyawan tidak ditemukan atau nonaktif.' });
+      }
+      req.auth = {
+        employeeId: emp.id,
+        uid: emp.uid,
+        email: emp.email,
+        role: emp.role,
+        companyId,
+      };
+      next();
+    });
   };
 
   const requireAdmin: express.RequestHandler = (req: AuthedRequest, res, next) => {
@@ -384,6 +399,100 @@ async function startServer() {
   const loginSchema = z.object({
     identifier: z.string().min(2).max(160),
     password: z.string().min(4).max(128),
+    companySlug: z.string().min(2).max(100).default('tangcity-mall'),
+  });
+
+  app.post('/api/auth/register-company', (req, res) => {
+    const schema = z.object({
+      companyName: z.string().trim().min(2).max(120),
+      ownerName: z.string().trim().min(2).max(120),
+      email: z.string().trim().email().max(160),
+      password: z.string().min(8).max(128),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Lengkapi nama perusahaan, nama pemilik, email valid, dan kata sandi minimal 8 karakter.' });
+    }
+
+    const slugBase = parsed.data.companyName
+      .normalize('NFKD')
+      .toLowerCase()
+      .replace(/[\\u0300-\\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 70);
+    if (slugBase.length < 2) {
+      return res.status(400).json({ error: 'Nama perusahaan tidak dapat dijadikan kode workspace.' });
+    }
+
+    const registry = getCompanyRegistryDb();
+    const now = getJakartaNow();
+    let companyId = 0;
+    let companySlug = '';
+    try {
+      let candidate = slugBase;
+      let suffix = 1;
+      while (registry.prepare('SELECT id FROM companies WHERE slug = ?').get(candidate)) {
+        suffix += 1;
+        candidate = `${slugBase}-${suffix}`;
+      }
+      companySlug = candidate;
+      const inserted = registry.prepare(
+        "INSERT INTO companies (name, slug, status, created_at, updated_at) VALUES (?, ?, 'active', ?, ?)",
+      ).run(parsed.data.companyName, companySlug, now.iso, now.iso);
+      companyId = Number(inserted.lastInsertRowid);
+
+      const tenantDb = createCompanyWorkspaceDatabase(companyId, parsed.data.companyName, now.iso);
+      const ownerNik = `OWN-${companyId}`;
+      const ownerUid = `owner-${companyId}`;
+      const result = tenantDb.prepare(`
+        INSERT INTO employees (
+          uid, nik, full_name, email, password_hash, role, division, position,
+          shift_name, shift_start, shift_end, required_photo_mode,
+          salary_type, base_salary, daily_salary, allowance_transport, allowance_meal,
+          allowance_position, is_active, created_at
+        ) VALUES (?, ?, ?, ?, ?, 'admin', 'Manajemen', 'Pemilik Perusahaan',
+          'Reguler Pagi', '08:00', '17:00', 'selfie',
+          'monthly', 0, 0, 0, 0, 0, 1, ?)
+      `).run(
+        ownerUid,
+        ownerNik,
+        parsed.data.ownerName,
+        parsed.data.email.toLowerCase(),
+        hashPassword(parsed.data.password),
+        now.iso,
+      );
+      tenantDb.prepare(
+        "INSERT INTO company_memberships (company_id, employee_id, role, status, created_at) VALUES (1, ?, 'owner', 'active', ?)",
+      ).run(Number(result.lastInsertRowid), now.iso);
+
+      const profile = runWithCompanyContext(companyId, () => getEmployeeById(Number(result.lastInsertRowid))!);
+      const settings = runWithCompanyContext(companyId, () => getSettingsFromDb());
+      const token = signJwt({
+        sub: profile.id,
+        uid: profile.uid,
+        email: profile.email,
+        role: profile.role,
+        companyId,
+      });
+      return res.status(201).json({
+        token,
+        user: profile,
+        settings,
+        effectivePhotoMode: resolveEffectivePhotoMode(profile, settings),
+        company: { id: companyId, name: parsed.data.companyName, slug: companySlug },
+      });
+    } catch (error) {
+      if (companyId > 0) {
+        registry.prepare('DELETE FROM companies WHERE id = ?').run(companyId);
+      }
+      const message = error instanceof Error ? error.message : '';
+      if (/UNIQUE|constraint/i.test(message)) {
+        return res.status(409).json({ error: 'Email tersebut sudah digunakan pada workspace ini.' });
+      }
+      console.error('Company registration failed:', error);
+      return res.status(500).json({ error: 'Pendaftaran perusahaan gagal. Silakan coba kembali.' });
+    }
   });
 
   app.post('/api/auth/login', (req, res) => {
@@ -402,34 +511,46 @@ async function startServer() {
     }
 
     const identifier = parsed.data.identifier.trim().toLowerCase();
-    const db = getDb();
-    const row = db
-      .prepare(
-        `SELECT * FROM employees
-         WHERE (LOWER(email) = ? OR LOWER(nik) = ?) AND is_active = 1
-         LIMIT 1`,
-      )
-      .get(identifier, identifier) as Record<string, unknown> | undefined;
-
-    if (!row || !verifyPassword(parsed.data.password, String(row.password_hash))) {
-      return res.status(401).json({ error: 'Email/NIK atau kata sandi salah.' });
+    const registry = getCompanyRegistryDb();
+    const company = registry.prepare(
+      "SELECT id, name, slug FROM companies WHERE slug = ? AND status = 'active'",
+    ).get(parsed.data.companySlug) as { id: number; name: string; slug: string } | undefined;
+    if (!company) {
+      return res.status(401).json({ error: 'Kode perusahaan tidak ditemukan atau belum aktif.' });
     }
 
-    resetLoginRateLimit(ipKey);
-    const profile = mapEmployeeRow(row);
-    const token = signJwt({
-      sub: profile.id,
-      uid: profile.uid,
-      email: profile.email,
-      role: profile.role,
-    });
-    const settings = getSettingsFromDb();
+    return runWithCompanyContext(company.id, () => {
+      const db = getDb();
+      const row = db
+        .prepare(
+          `SELECT * FROM employees
+           WHERE (LOWER(email) = ? OR LOWER(nik) = ?) AND is_active = 1
+           LIMIT 1`,
+        )
+        .get(identifier, identifier) as Record<string, unknown> | undefined;
 
-    return res.json({
-      token,
-      user: profile,
-      settings,
-      effectivePhotoMode: resolveEffectivePhotoMode(profile, settings),
+      if (!row || !verifyPassword(parsed.data.password, String(row.password_hash))) {
+        return res.status(401).json({ error: 'Email/NIK atau kata sandi salah.' });
+      }
+
+      resetLoginRateLimit(ipKey);
+      const profile = mapEmployeeRow(row);
+      const token = signJwt({
+        sub: profile.id,
+        uid: profile.uid,
+        email: profile.email,
+        role: profile.role,
+        companyId: company.id,
+      });
+      const settings = getSettingsFromDb();
+
+      return res.json({
+        token,
+        user: profile,
+        settings,
+        effectivePhotoMode: resolveEffectivePhotoMode(profile, settings),
+        company,
+      });
     });
   });
 
