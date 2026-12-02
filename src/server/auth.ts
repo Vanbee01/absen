@@ -23,6 +23,8 @@ export interface JwtPayload {
   uid: string;
   email: string;
   role: UserRole;
+  /** Company workspace id; legacy sessions without this claim belong to Tangcity Mall. */
+  companyId?: number;
   exp: number;
   iat: number;
 }
@@ -57,6 +59,7 @@ export function signJwt(
   const now = Math.floor(Date.now() / 1000);
   const payload: JwtPayload = {
     ...claims,
+    companyId: claims.companyId ?? 1,
     iat: now,
     exp: now + ttlSeconds,
   };
