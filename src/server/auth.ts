@@ -15,7 +15,7 @@ if (!getApps().length && firebaseConfig.projectId) {
 const ADMIN_AUTH = getApps().length ? getAuth() : null;
 
 const configuredJwtSecret = process.env.JWT_SECRET?.trim() ?? '';
-if (process.env.NODE_ENV === 'production' && configuredJwtSecret.length < 16) {
+if ((process.env.NODE_ENV === 'production' || process.env.RAILWAY_ENVIRONMENT) && configuredJwtSecret.length < 16) {
   throw new Error('JWT_SECRET wajib diatur (minimal 16 karakter) pada lingkungan produksi.');
 }
 const RUNTIME_JWT_SECRET =
