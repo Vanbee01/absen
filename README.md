@@ -55,6 +55,7 @@ Aplikasi web full-stack untuk perusahaan di Indonesia: absensi berbasis foto kam
 - Setiap database perusahaan disimpan sebagai file terpisah; seluruh folder `.data` harus berada di persistent volume Railway dan masuk dalam prosedur backup.
 
 ## Akun Demo Pengembangan (Legacy Seed)
+Akun di bawah hanya dibuat pada database pengembangan non-production yang masih kosong. Akun demo tidak dibuat otomatis pada instalasi produksi.
 - **Admin / HRD**: `admin@nusakerja.id` (NIK: `ADM-001`) · Kata sandi: `AdminNusa2026!`
 - **Karyawan (Mode Lokasi)**: `budi.santoso@nusakerja.id` (NIK: `EMP-101`) · Kata sandi: `Karyawan2026!`
 - **Karyawan (Mode Selfie)**: `siti.rahma@nusakerja.id` (NIK: `EMP-102`) · Kata sandi: `Karyawan2026!`
