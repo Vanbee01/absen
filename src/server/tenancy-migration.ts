@@ -1,14 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite';
 
 /**
- * Adds the first, backwards-compatible tenant boundary to the legacy database.
+ * Adds a backwards-compatible company registry and membership structure.
  *
- * This migration deliberately does not enable public registration or change
- * request authorization. Those must only ship after every API, report, export,
- * and private-asset query has been scoped to the authenticated company.
- *
- * Existing Tangcity Mall rows keep their primary keys and are assigned to
- * company_id = 1. Re-running this function is safe.
+ * The runtime isolates each company in its own SQLite database file. This
+ * migration keeps all legacy Tangcity Mall IDs and rows intact, assigning
+ * those rows to the first workspace (company_id = 1). Re-running is safe.
  */
 export function ensureMultiTenantFoundation(
   db: DatabaseSync,
