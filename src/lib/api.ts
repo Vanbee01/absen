@@ -107,6 +107,14 @@ export async function fetchTodayAttendance(): Promise<{
   todayRecord: AttendanceRecord | null;
   effectivePhotoMode: RequiredPhotoMode;
   holiday: { date: string; description: string } | null;
+  shiftSchedule: {
+    id: number;
+    shiftName: string;
+    shiftStart: string;
+    shiftEnd: string;
+    isDayOff: boolean;
+    notes: string | null;
+  } | null;
   settings: CompanySettings;
 }> {
   return apiRequest('/api/attendance/today');
