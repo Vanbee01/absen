@@ -78,6 +78,7 @@ type AdminTab =
 interface AdminWorkspaceProps {
   user: EmployeeProfile;
   initialSettings: CompanySettings;
+  companySlug: string;
   onSettingsUpdated: (settings: CompanySettings) => void;
   onLogout: () => void;
 }
@@ -85,10 +86,12 @@ interface AdminWorkspaceProps {
 export function AdminWorkspace({
   user,
   initialSettings,
+  companySlug,
   onSettingsUpdated,
   onLogout,
 }: AdminWorkspaceProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
+  const companyInitials = initialSettings.companyName.split(/\\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || 'HR';
 
   // Dashboard
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
@@ -452,11 +455,14 @@ export function AdminWorkspace({
         <div className="space-y-6">
           <div className="flex items-center gap-3 px-2">
             <div className="w-9 h-9 rounded-lg bg-[#14B8A6] text-[#042F2E] font-display font-bold text-base flex items-center justify-center shrink-0">
-              NK
+              {companyInitials}
             </div>
-            <span className="font-display font-bold text-lg text-slate-100 whitespace-nowrap">
-              Tangcity Mall HRD
-            </span>
+            <div className="min-w-0">
+              <span className="block font-display font-bold text-lg text-slate-100 whitespace-nowrap truncate">
+                {initialSettings.companyName} HR
+              </span>
+              <span className="block text-[10px] text-slate-500">Kode: {companySlug}</span>
+            </div>
           </div>
 
           <nav className="space-y-1" aria-label="Navigasi Admin">
@@ -503,10 +509,10 @@ export function AdminWorkspace({
         <div className="h-[52px] px-4 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <div className="w-7 h-7 rounded-md bg-[#14B8A6] text-[#042F2E] font-display font-bold text-xs flex items-center justify-center">
-              NK
+              {companyInitials}
             </div>
-            <span className="font-display font-semibold text-sm text-slate-100">
-              Tangcity Mall HRD
+            <span className="font-display font-semibold text-sm text-slate-100 truncate">
+              {initialSettings.companyName} HR
             </span>
           </div>
           <button
