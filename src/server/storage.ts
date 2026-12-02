@@ -241,7 +241,7 @@ export function deletePrivateAssets(
   kind: 'photo' | 'attachment',
   filenames: string[],
 ): number {
-  const baseDir = kind === 'photo' ? PHOTOS_DIR : ATTACHMENTS_DIR;
+  const baseDir = kind === 'photo' ? getPhotosDir() : getAttachmentsDir();
   let removed = 0;
   for (const filename of new Set(filenames)) {
     if (!/^[a-zA-Z0-9_.\-]+$/.test(filename)) continue;
