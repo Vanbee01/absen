@@ -67,6 +67,17 @@ function ensureColumn(
 }
 
 function ensureSchemaMigrations(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS record_deletion_audit (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      entity_type TEXT NOT NULL,
+      record_id INTEGER NOT NULL,
+      employee_id INTEGER,
+      deleted_by INTEGER NOT NULL,
+      snapshot_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+  `);
   // Tombstone penghapusan karyawan: tabel lama (jika ada) belum punya email/uid.
   ensureColumn(db, 'employee_deletion_log', 'deleted_email', 'TEXT');
   ensureColumn(db, 'employee_deletion_log', 'deleted_uid', 'TEXT');
