@@ -5,6 +5,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { createCompanyWorkspaceDatabase, getDb } from './database.ts';
 import { runWithCompanyContext } from './tenant-context.ts';
+import { deletePrivateAssets, resolvePrivateAsset, saveAttendancePhoto } from './storage.ts';
 
 const ids = [97031, 97032];
 const dbs = ids.map((id, index) =>
@@ -22,6 +23,17 @@ after(() => {
       recursive: true,
       force: true,
     });
+  }
+});
+
+test('private uploads resolve only inside the company workspace that created them', () => {
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7u8AAAAASUVORK5CYII=';
+  const filename = runWithCompanyContext(ids[0], () => saveAttendancePhoto(png));
+  try {
+    assert.ok(runWithCompanyContext(ids[0], () => resolvePrivateAsset('photo', filename)));
+    assert.equal(runWithCompanyContext(ids[1], () => resolvePrivateAsset('photo', filename)), null);
+  } finally {
+    runWithCompanyContext(ids[0], () => deletePrivateAssets('photo', [filename]));
   }
 });
 
