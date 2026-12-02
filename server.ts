@@ -1433,6 +1433,7 @@ async function startServer() {
       rawBase > 0 ? rawBase : deriveMonthlySalary(dailySalary, settings.defaultWorkingDays);
 
     try {
+      db.exec('BEGIN IMMEDIATE');
       const insert = db
         .prepare(
           `INSERT INTO employees (
@@ -1466,9 +1467,11 @@ async function startServer() {
       db.prepare(
         'INSERT INTO company_memberships (company_id, employee_id, role, status, created_at) VALUES (1, ?, ?, \'active\', ?)',
       ).run(Number(insert.lastInsertRowid), parsed.data.role === 'admin' ? 'hrd' : 'employee', now.iso);
+      db.exec('COMMIT');
       const created = getEmployeeById(Number(insert.lastInsertRowid));
       return res.status(201).json({ employee: created });
     } catch {
+      try { db.exec('ROLLBACK'); } catch { /* transaksi mungkin sudah di-commit */ }
       return res.status(409).json({ error: 'NIK atau Email sudah terdaftar pada sistem.' });
     }
   });
@@ -1500,6 +1503,7 @@ async function startServer() {
       rawBase > 0 ? rawBase : deriveMonthlySalary(dailySalary, settings.defaultWorkingDays);
 
     try {
+      db.exec('BEGIN IMMEDIATE');
       db.prepare(
         `UPDATE employees SET
           nik = ?, full_name = ?, email = ?, role = ?, division = ?, position = ?,
@@ -1535,9 +1539,11 @@ async function startServer() {
           id,
         );
       }
+      db.exec('COMMIT');
 
       return res.json({ employee: getEmployeeById(id) });
     } catch {
+      try { db.exec('ROLLBACK'); } catch { /* transaksi mungkin sudah di-commit */ }
       return res.status(409).json({ error: 'NIK atau Email bentrok dengan karyawan lain.' });
     }
   });
