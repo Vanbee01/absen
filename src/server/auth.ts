@@ -14,9 +14,13 @@ if (!getApps().length && firebaseConfig.projectId) {
 
 const ADMIN_AUTH = getApps().length ? getAuth() : null;
 
+const configuredJwtSecret = process.env.JWT_SECRET?.trim() ?? '';
+if (process.env.NODE_ENV === 'production' && configuredJwtSecret.length < 16) {
+  throw new Error('JWT_SECRET wajib diatur (minimal 16 karakter) pada lingkungan produksi.');
+}
 const RUNTIME_JWT_SECRET =
-  process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length >= 16
-    ? process.env.JWT_SECRET.trim()
+  configuredJwtSecret.length >= 16
+    ? configuredJwtSecret
     : crypto.randomBytes(32).toString('hex');
 
 export interface JwtPayload {
