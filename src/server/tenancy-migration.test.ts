@@ -25,6 +25,7 @@ function createLegacyDatabase(): DatabaseSync {
     CREATE TABLE employee_shift_schedules (id INTEGER PRIMARY KEY, work_date TEXT);
     CREATE TABLE notifications (id INTEGER PRIMARY KEY, employee_id INTEGER, created_at TEXT);
     CREATE TABLE employee_deletion_log (id INTEGER PRIMARY KEY);
+    CREATE TABLE record_deletion_audit (id INTEGER PRIMARY KEY);
     INSERT INTO employees (id, role, created_at)
       VALUES (7, 'admin', '2026-01-01T00:00:00.000Z'),
              (8, 'employee', '2026-01-02T00:00:00.000Z'),
