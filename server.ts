@@ -616,8 +616,14 @@ async function startServer() {
     const assignedShift = db.prepare(
       'SELECT shift_name, shift_start, shift_end, is_day_off FROM employee_shift_schedules WHERE employee_id = ? AND work_date = ? LIMIT 1',
     ).get(emp.id, now.date) as { shift_name: string; shift_start: string; shift_end: string; is_day_off: number } | undefined;
+    const holidayToday = db.prepare(
+      'SELECT description FROM holidays WHERE holiday_date = ? LIMIT 1',
+    ).get(now.date) as { description: string } | undefined;
     if (assignedShift?.is_day_off === 1) {
       return res.status(403).json({ error: 'Hari ini Anda dijadwalkan libur. Hubungi Admin/HRD jika jadwal perlu diubah.' });
+    }
+    if (holidayToday && !assignedShift) {
+      return res.status(403).json({ error: `Hari ini libur perusahaan: ${holidayToday.description}. Hubungi Admin/HRD jika Anda dijadwalkan masuk.` });
     }
     const effectiveShiftStart = assignedShift?.shift_start || emp.shiftStart;
     const existing = db
@@ -2003,7 +2009,7 @@ async function startServer() {
     const shiftStart = d.shiftType === 'libur' ? '00:00' : d.shiftStart;
     const shiftEnd = d.shiftType === 'libur' ? '00:00' : d.shiftEnd;
     const now = getJakartaNow();
-    const result = db.prepare(
+    db.prepare(
       `INSERT INTO employee_shift_schedules
         (employee_id, work_date, shift_name, shift_start, shift_end, is_day_off, notes, created_by, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
