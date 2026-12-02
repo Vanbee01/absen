@@ -164,6 +164,7 @@ function initializeDatabase(
   dbPath: string,
   companyName: string,
   includeDemoData: boolean,
+  isLegacyWorkspace: boolean,
 ): DatabaseSync {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new DatabaseSync(dbPath);
@@ -172,14 +173,15 @@ function initializeDatabase(
   const schemaSql = fs.readFileSync(SCHEMA_PATH, 'utf8');
   db.exec(schemaSql);
   ensureSchemaMigrations(db);
-  seedInitialData(db, companyName, includeDemoData);
+  seedInitialData(db, companyName, includeDemoData, isLegacyWorkspace);
   ensureMultiTenantFoundation(db, getJakartaNow().iso);
   return db;
 }
 
 function getLegacyDb(): DatabaseSync {
   if (dbInstance) return dbInstance;
-  dbInstance = initializeDatabase(DB_PATH, 'Tangcity Mall', true);
+  const includeDemoData = process.env.NODE_ENV !== 'production';
+  dbInstance = initializeDatabase(DB_PATH, 'Tangcity Mall', includeDemoData, true);
   return dbInstance;
 }
 
@@ -203,7 +205,7 @@ export function createCompanyWorkspaceDatabase(
   if (!dbPath.startsWith(COMPANY_DB_DIR + path.sep)) {
     throw new Error('Lokasi database perusahaan tidak valid.');
   }
-  const db = initializeDatabase(dbPath, companyName, false);
+  const db = initializeDatabase(dbPath, companyName, false, false);
   // A workspace is initialized empty; registration inserts its first owner.
   companyDbInstances.set(companyId, db);
   return db;
@@ -216,7 +218,7 @@ function getCompanyWorkspaceDatabase(companyId: number): DatabaseSync {
   if (!dbPath.startsWith(COMPANY_DB_DIR + path.sep) || !fs.existsSync(dbPath)) {
     throw new Error('Database workspace perusahaan tidak ditemukan.');
   }
-  const db = initializeDatabase(dbPath, 'Workspace', false);
+  const db = initializeDatabase(dbPath, 'Workspace', false, false);
   companyDbInstances.set(companyId, db);
   return db;
 }
@@ -235,9 +237,9 @@ function seedInitialData(
   db: DatabaseSync,
   companyName = 'Tangcity Mall',
   includeDemoData = true,
+  isLegacyWorkspace = true,
 ): void {
   const now = getJakartaNow();
-  const isLegacyWorkspace = includeDemoData;
   const settingsCount = db
     .prepare('SELECT COUNT(*) as cnt FROM company_settings')
     .get() as { cnt: number };
