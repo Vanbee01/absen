@@ -1415,6 +1415,9 @@ async function startServer() {
           Math.round(parsed.data.allowancePosition),
           now.iso,
         );
+      db.prepare(
+        'INSERT INTO company_memberships (company_id, employee_id, role, status, created_at) VALUES (1, ?, ?, \'active\', ?)',
+      ).run(Number(insert.lastInsertRowid), parsed.data.role === 'admin' ? 'hrd' : 'employee', now.iso);
       const created = getEmployeeById(Number(insert.lastInsertRowid));
       return res.status(201).json({ employee: created });
     } catch {
@@ -1468,6 +1471,9 @@ async function startServer() {
         Math.round(parsed.data.allowancePosition),
         id,
       );
+      db.prepare(
+        "UPDATE company_memberships SET role = ? WHERE company_id = 1 AND employee_id = ? AND role <> 'owner'",
+      ).run(parsed.data.role === 'admin' ? 'hrd' : 'employee', id);
 
       if (parsed.data.password) {
         db.prepare('UPDATE employees SET password_hash = ? WHERE id = ?').run(
