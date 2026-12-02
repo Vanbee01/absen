@@ -52,10 +52,12 @@ export function resolveGoogleSignIn(
     payrollMode: 'monthly' | 'daily';
     nowIso: string;
     nikSuffix?: string;
+    allowAutoProvision?: boolean;
+    allowOwnerRecovery?: boolean;
   },
 ): GoogleSignInResolution {
   const email = input.email.trim().toLowerCase();
-  const isOwner = email === OWNER_RECOVERY_EMAIL;
+  const isOwner = input.allowOwnerRecovery !== false && email === OWNER_RECOVERY_EMAIL;
 
   let row = db
     .prepare('SELECT * FROM employees WHERE LOWER(email) = ? AND is_active = 1 LIMIT 1')
@@ -71,6 +73,13 @@ export function resolveGoogleSignIn(
     if (row) return { kind: 'existing', row };
   } else if (isDeletedIdentity(db, { email, uid: input.uid })) {
     return { kind: 'blocked', message: DELETED_IDENTITY_MESSAGE };
+  }
+
+  if (input.allowAutoProvision === false) {
+    return {
+      kind: 'blocked',
+      message: 'Email Google belum terdaftar pada workspace ini. Hubungi HRD perusahaan untuk dibuatkan akun.',
+    };
   }
 
   const nik = `GGL-${input.nikSuffix ?? String(Date.now()).slice(-4)}`;
