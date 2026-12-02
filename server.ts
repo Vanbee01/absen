@@ -403,6 +403,12 @@ async function startServer() {
   });
 
   app.post('/api/auth/register-company', (req, res) => {
+    const registrationKey = `register:${req.ip || 'unknown'}`;
+    const registrationRate = checkLoginRateLimit(registrationKey);
+    if (!registrationRate.allowed) {
+      res.setHeader('Retry-After', String(registrationRate.retryAfterSeconds));
+      return res.status(429).json({ error: 'Terlalu banyak pendaftaran. Coba kembali beberapa menit lagi.' });
+    }
     const schema = z.object({
       companyName: z.string().trim().min(2).max(120),
       ownerName: z.string().trim().min(2).max(120),
@@ -445,29 +451,39 @@ async function startServer() {
       const tenantDb = createCompanyWorkspaceDatabase(companyId, parsed.data.companyName, now.iso);
       const ownerNik = `OWN-${companyId}`;
       const ownerUid = `owner-${companyId}`;
-      const result = tenantDb.prepare(`
-        INSERT INTO employees (
-          uid, nik, full_name, email, password_hash, role, division, position,
-          shift_name, shift_start, shift_end, required_photo_mode,
-          salary_type, base_salary, daily_salary, allowance_transport, allowance_meal,
-          allowance_position, is_active, created_at
-        ) VALUES (?, ?, ?, ?, ?, 'admin', 'Manajemen', 'Pemilik Perusahaan',
-          'Reguler Pagi', '08:00', '17:00', 'selfie',
-          'monthly', 0, 0, 0, 0, 0, 1, ?)
-      `).run(
-        ownerUid,
-        ownerNik,
-        parsed.data.ownerName,
-        parsed.data.email.toLowerCase(),
-        hashPassword(parsed.data.password),
-        now.iso,
-      );
-      tenantDb.prepare(
-        "INSERT INTO company_memberships (company_id, employee_id, role, status, created_at) VALUES (1, ?, 'owner', 'active', ?)",
-      ).run(Number(result.lastInsertRowid), now.iso);
+      tenantDb.exec('BEGIN IMMEDIATE');
+      let ownerId = 0;
+      try {
+        const result = tenantDb.prepare(`
+          INSERT INTO employees (
+            uid, nik, full_name, email, password_hash, role, division, position,
+            shift_name, shift_start, shift_end, required_photo_mode,
+            salary_type, base_salary, daily_salary, allowance_transport, allowance_meal,
+            allowance_position, is_active, created_at
+          ) VALUES (?, ?, ?, ?, ?, 'admin', 'Manajemen', 'Pemilik Perusahaan',
+            'Reguler Pagi', '08:00', '17:00', 'selfie',
+            'monthly', 0, 0, 0, 0, 0, 1, ?)
+        `).run(
+          ownerUid,
+          ownerNik,
+          parsed.data.ownerName,
+          parsed.data.email.toLowerCase(),
+          hashPassword(parsed.data.password),
+          now.iso,
+        );
+        ownerId = Number(result.lastInsertRowid);
+        tenantDb.prepare(
+          "INSERT INTO company_memberships (company_id, employee_id, role, status, created_at) VALUES (1, ?, 'owner', 'active', ?)",
+        ).run(ownerId, now.iso);
+        tenantDb.exec('COMMIT');
+      } catch (error) {
+        tenantDb.exec('ROLLBACK');
+        throw error;
+      }
 
-      const profile = runWithCompanyContext(companyId, () => getEmployeeById(Number(result.lastInsertRowid))!);
+      const profile = runWithCompanyContext(companyId, () => getEmployeeById(ownerId)!);
       const settings = runWithCompanyContext(companyId, () => getSettingsFromDb());
+      resetLoginRateLimit(registrationKey);
       const token = signJwt({
         sub: profile.id,
         uid: profile.uid,
