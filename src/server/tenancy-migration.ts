@@ -84,7 +84,11 @@ export function ensureMultiTenantFoundation(
       INSERT OR IGNORE INTO company_memberships
         (company_id, employee_id, role, status, created_at)
       SELECT 1, id,
-        CASE WHEN role = 'admin' THEN 'owner' ELSE 'employee' END,
+        CASE
+          WHEN role = 'admin' AND id = (SELECT MIN(id) FROM employees WHERE role = 'admin') THEN 'owner'
+          WHEN role = 'admin' THEN 'hrd'
+          ELSE 'employee'
+        END,
         'active', created_at
       FROM employees
     `);
