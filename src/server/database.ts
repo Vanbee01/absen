@@ -180,7 +180,7 @@ function initializeDatabase(
 
 function getLegacyDb(): DatabaseSync {
   if (dbInstance) return dbInstance;
-  const includeDemoData = process.env.NODE_ENV !== 'production';
+  const includeDemoData = process.env.NODE_ENV !== 'production' && !process.env.RAILWAY_ENVIRONMENT;
   dbInstance = initializeDatabase(DB_PATH, 'Tangcity Mall', includeDemoData, true);
   return dbInstance;
 }
