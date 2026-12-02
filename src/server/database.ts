@@ -226,6 +226,7 @@ function seedInitialData(
   includeDemoData = true,
 ): void {
   const now = getJakartaNow();
+  const isLegacyWorkspace = companyName === 'Tangcity Mall';
   const settingsCount = db
     .prepare('SELECT COUNT(*) as cnt FROM company_settings')
     .get() as { cnt: number };
@@ -241,12 +242,12 @@ function seedInitialData(
     ).run(
       1,
       companyName,
-      'Jl. Jend. Sudirman Kav. 52-53, Jakarta Selatan',
+      isLegacyWorkspace ? 'Jl. Jend. Sudirman Kav. 52-53, Jakarta Selatan' : 'Alamat kantor belum diatur',
       '08:00',
       '17:00',
       15,
-      -6.2241,
-      106.8095,
+      isLegacyWorkspace ? -6.2241 : 0,
+      isLegacyWorkspace ? 106.8095 : 0,
       250,
       JSON.stringify({
         'Operasional Lapangan': 'location',
