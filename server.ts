@@ -614,6 +614,8 @@ async function startServer() {
           defaultWorkingDays: settings.defaultWorkingDays,
           payrollMode: settings.payrollMode,
           nowIso: getJakartaNow().iso,
+          allowAutoProvision: company.id === 1,
+          allowOwnerRecovery: company.id === 1,
         });
         if (resolution.kind === 'blocked') {
           return res.status(403).json({ error: resolution.message });
