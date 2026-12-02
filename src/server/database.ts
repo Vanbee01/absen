@@ -66,6 +66,25 @@ function ensureSchemaMigrations(db: DatabaseSync): void {
   // Tombstone penghapusan karyawan: tabel lama (jika ada) belum punya email/uid.
   ensureColumn(db, 'employee_deletion_log', 'deleted_email', 'TEXT');
   ensureColumn(db, 'employee_deletion_log', 'deleted_uid', 'TEXT');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS employee_shift_schedules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+      work_date TEXT NOT NULL,
+      shift_name TEXT NOT NULL,
+      shift_start TEXT NOT NULL,
+      shift_end TEXT NOT NULL,
+      is_day_off INTEGER NOT NULL DEFAULT 0,
+      notes TEXT,
+      created_by INTEGER NOT NULL REFERENCES employees(id),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(employee_id, work_date)
+    );
+    CREATE INDEX IF NOT EXISTS idx_employee_shift_schedules_date
+      ON employee_shift_schedules(work_date, employee_id);
+  `);
+
   ensureColumn(
     db,
     'employees',
