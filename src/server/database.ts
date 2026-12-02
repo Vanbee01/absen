@@ -226,7 +226,7 @@ function seedInitialData(
   includeDemoData = true,
 ): void {
   const now = getJakartaNow();
-  const isLegacyWorkspace = companyName === 'Tangcity Mall';
+  const isLegacyWorkspace = includeDemoData;
   const settingsCount = db
     .prepare('SELECT COUNT(*) as cnt FROM company_settings')
     .get() as { cnt: number };
