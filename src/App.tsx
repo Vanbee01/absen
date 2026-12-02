@@ -19,6 +19,7 @@ function AppContent() {
   const [settings, setSettings] = useState<CompanySettings | null>(null);
   const [effectivePhotoMode, setEffectivePhotoMode] =
     useState<RequiredPhotoMode>('any');
+  const [company, setCompany] = useState<{ id: number; name: string; slug: string } | null>(null);
 
   useEffect(() => {
     testConnection();
@@ -28,6 +29,7 @@ function AppContent() {
     setUser(session.user);
     setSettings(session.settings);
     setEffectivePhotoMode(session.effectivePhotoMode);
+    setCompany(session.company ?? { id: 1, name: session.settings.companyName, slug: 'tangcity-mall' });
   }
 
   async function handleLogout() {
@@ -35,6 +37,7 @@ function AppContent() {
     await signOutFirebase();
     setUser(null);
     setSettings(null);
+    setCompany(null);
   }
 
   if (!user || !settings) {
@@ -46,6 +49,7 @@ function AppContent() {
       <AdminWorkspace
         user={user}
         initialSettings={settings}
+        companySlug={company?.slug ?? 'tangcity-mall'}
         onSettingsUpdated={(next) => setSettings(next)}
         onLogout={handleLogout}
       />
