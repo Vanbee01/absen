@@ -676,6 +676,12 @@ async function startServer() {
     const companyId = Number(req.query.company ?? 1);
     const exp = Number(req.query.exp);
     const sig = typeof req.query.sig === 'string' ? req.query.sig : '';
+    const activeCompany = Number.isSafeInteger(companyId) && companyId >= 1
+      ? getCompanyRegistryDb().prepare("SELECT id FROM companies WHERE id = ? AND status = 'active'").get(companyId)
+      : null;
+    if (!activeCompany) {
+      return res.status(403).json({ error: 'Workspace file tidak aktif atau tidak valid.' });
+    }
 
     return runWithCompanyContext(companyId, () => {
       if (!verifyAssetSignature('photo', filename, owner, exp, sig, companyId)) {
@@ -697,6 +703,12 @@ async function startServer() {
     const companyId = Number(req.query.company ?? 1);
     const exp = Number(req.query.exp);
     const sig = typeof req.query.sig === 'string' ? req.query.sig : '';
+    const activeCompany = Number.isSafeInteger(companyId) && companyId >= 1
+      ? getCompanyRegistryDb().prepare("SELECT id FROM companies WHERE id = ? AND status = 'active'").get(companyId)
+      : null;
+    if (!activeCompany) {
+      return res.status(403).json({ error: 'Workspace file tidak aktif atau tidak valid.' });
+    }
 
     return runWithCompanyContext(companyId, () => {
       if (!verifyAssetSignature('attachment', filename, owner, exp, sig, companyId)) {
