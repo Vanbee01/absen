@@ -63,6 +63,7 @@ export function ensureMultiTenantFoundation(
       'employee_shift_schedules',
       'notifications',
       'employee_deletion_log',
+      'record_deletion_audit',
     ] as const;
 
     for (const tableName of tenantTables) {
