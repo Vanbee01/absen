@@ -62,6 +62,7 @@ interface AuthContext {
   email: string;
   role: UserRole;
   companyId: number;
+  membershipRole: 'owner' | 'hrd' | 'supervisor' | 'employee';
 }
 
 interface AuthedRequest extends express.Request {
@@ -377,20 +378,31 @@ async function startServer() {
       if (!emp) {
         return res.status(401).json({ error: 'Akun karyawan tidak ditemukan atau nonaktif.' });
       }
+      const membership = getDb().prepare(
+        "SELECT role FROM company_memberships WHERE company_id = 1 AND employee_id = ? AND status = 'active'",
+      ).get(emp.id) as { role: 'owner' | 'hrd' | 'supervisor' | 'employee' } | undefined;
+      if (!membership) {
+        return res.status(403).json({ error: 'Akun tidak memiliki keanggotaan aktif pada workspace ini.' });
+      }
       req.auth = {
         employeeId: emp.id,
         uid: emp.uid,
         email: emp.email,
         role: emp.role,
         companyId,
+        membershipRole: membership.role,
       };
       next();
     });
   };
 
   const requireAdmin: express.RequestHandler = (req: AuthedRequest, res, next) => {
-    if (!req.auth || req.auth.role !== 'admin') {
-      return res.status(403).json({ error: 'Akses ditolak. Hanya Admin/HRD yang diizinkan.' });
+    if (
+      !req.auth ||
+      req.auth.role !== 'admin' ||
+      !['owner', 'hrd'].includes(req.auth.membershipRole)
+    ) {
+      return res.status(403).json({ error: 'Akses ditolak. Hanya Owner atau HRD yang diizinkan.' });
     }
     next();
   };
@@ -444,7 +456,7 @@ async function startServer() {
       }
       companySlug = candidate;
       const inserted = registry.prepare(
-        "INSERT INTO companies (name, slug, status, created_at, updated_at) VALUES (?, ?, 'active', ?, ?)",
+        "INSERT INTO companies (name, slug, status, created_at, updated_at) VALUES (?, ?, 'pending', ?, ?)",
       ).run(parsed.data.companyName, companySlug, now.iso, now.iso);
       companyId = Number(inserted.lastInsertRowid);
 
@@ -480,6 +492,7 @@ async function startServer() {
         tenantDb.exec('ROLLBACK');
         throw error;
       }
+      registry.prepare("UPDATE companies SET status = 'active', updated_at = ? WHERE id = ?").run(now.iso, companyId);
 
       const profile = runWithCompanyContext(companyId, () => getEmployeeById(ownerId)!);
       const settings = runWithCompanyContext(companyId, () => getSettingsFromDb());
@@ -1457,6 +1470,12 @@ async function startServer() {
     if (!existing) {
       return res.status(404).json({ error: 'Data karyawan tidak ditemukan.' });
     }
+    const membership = db.prepare(
+      'SELECT role FROM company_memberships WHERE company_id = 1 AND employee_id = ?',
+    ).get(id) as { role: string } | undefined;
+    if (membership?.role === 'owner' && parsed.data.role !== 'admin') {
+      return res.status(403).json({ error: 'Peran pemilik perusahaan tidak dapat diturunkan.' });
+    }
 
     const settings = getSettingsFromDb();
     const rawDaily = Math.round(parsed.data.dailySalary ?? 0);
@@ -1515,6 +1534,12 @@ async function startServer() {
       return res.status(400).json({ error: 'Anda tidak dapat menonaktifkan akun Anda sendiri.' });
     }
     const db = getDb();
+    const membership = db.prepare(
+      'SELECT role FROM company_memberships WHERE company_id = 1 AND employee_id = ?',
+    ).get(id) as { role: string } | undefined;
+    if (membership?.role === 'owner') {
+      return res.status(403).json({ error: 'Pemilik workspace tidak dapat dinonaktifkan dari menu karyawan.' });
+    }
     db.prepare('UPDATE employees SET is_active = 0 WHERE id = ?').run(id);
     return res.json({ ok: true });
   });
@@ -1553,6 +1578,12 @@ async function startServer() {
         return res
           .status(400)
           .json({ error: 'Konfirmasi NIK wajib diisi untuk menghapus karyawan.' });
+      }
+      const targetMembership = getDb().prepare(
+        'SELECT role FROM company_memberships WHERE company_id = 1 AND employee_id = ?',
+      ).get(id) as { role: string } | undefined;
+      if (targetMembership?.role === 'owner') {
+        return res.status(403).json({ error: 'Pemilik workspace tidak dapat dihapus.' });
       }
       const actor = getEmployeeById(req.auth!.employeeId);
       try {
