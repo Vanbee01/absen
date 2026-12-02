@@ -54,6 +54,9 @@ Aplikasi web full-stack untuk perusahaan di Indonesia: absensi berbasis foto kam
 - Kode workspace perusahaan baru ditampilkan di sidebar dashboard HR.
 - Setiap database perusahaan disimpan sebagai file terpisah; seluruh folder `.data` harus berada di persistent volume Railway dan masuk dalam prosedur backup.
 
+## Batasan Operasional untuk Skala SaaS
+Implementasi awal memakai satu file SQLite per perusahaan pada persistent volume Railway. Ini memberi isolasi data yang jelas untuk tahap awal, tetapi aplikasi harus tetap berjalan dengan satu replica dan satu region selama masih memakai volume SQLite lokal. Jangan menambah replica/region atau menghapus volume. Untuk skala besar dan high availability, tahap berikutnya adalah migrasi ke PostgreSQL terkelola dengan tenant isolation di database serta object storage untuk foto/lampiran.
+
 ## Akun Demo Pengembangan (Legacy Seed)
 Akun di bawah hanya dibuat pada database pengembangan non-production yang masih kosong. Akun demo tidak dibuat otomatis pada instalasi produksi.
 - **Admin / HRD**: `admin@nusakerja.id` (NIK: `ADM-001`) · Kata sandi: `AdminNusa2026!`
