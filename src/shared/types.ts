@@ -130,6 +130,22 @@ export interface HolidayRecord {
   description: string;
 }
 
+export type ShiftType = 'pagi' | 'siang' | 'libur';
+
+export interface ShiftScheduleRecord {
+  id: number;
+  employeeId: number;
+  employeeName?: string;
+  employeeNik?: string;
+  workDate: string;
+  shiftType: ShiftType;
+  shiftName: string;
+  shiftStart: string;
+  shiftEnd: string;
+  isDayOff: boolean;
+  notes: string | null;
+}
+
 export interface CompanySettings {
   companyName: string;
   companyAddress: string;
