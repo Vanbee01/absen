@@ -605,6 +605,11 @@ async function startServer() {
         if (resolution.kind === 'blocked') {
           return res.status(403).json({ error: resolution.message });
         }
+        if (resolution.kind === 'created') {
+          getDb().prepare(
+            "INSERT OR IGNORE INTO company_memberships (company_id, employee_id, role, status, created_at) VALUES (1, ?, 'employee', 'active', ?)",
+          ).run(Number(resolution.row.id), getJakartaNow().iso);
+        }
         const profile = mapEmployeeRow(resolution.row);
         const token = signJwt({
           sub: profile.id,
