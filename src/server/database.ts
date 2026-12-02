@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { hashPassword } from './auth.ts';
+import { ensureMultiTenantFoundation } from './tenancy-migration.ts';
 import { ensureSeedSamplePhoto } from './storage.ts';
 import {
   calculatePayslip,
@@ -155,6 +156,7 @@ export function getDb(): DatabaseSync {
   db.exec(schemaSql);
   ensureSchemaMigrations(db);
   seedInitialData(db);
+  ensureMultiTenantFoundation(db, getJakartaNow().iso);
   dbInstance = db;
   return dbInstance;
 }
