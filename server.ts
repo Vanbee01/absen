@@ -2037,7 +2037,7 @@ async function startServer() {
     });
   });
 
-  app.put('/api/settings', requireAuth, requireAdmin, (req, res) => {
+  app.put('/api/settings', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
     const schema = z.object({
       companyName: z.string().min(2).max(120),
       companyAddress: z.string().min(4).max(240),
@@ -2094,6 +2094,9 @@ async function startServer() {
       d.bpjsTkRate,
       now.iso,
     );
+    getCompanyRegistryDb().prepare(
+      'UPDATE companies SET name = ?, updated_at = ? WHERE id = ?',
+    ).run(d.companyName.trim(), now.iso, req.auth!.companyId);
 
     if (d.applyPayrollModeToAllEmployees) {
       db.prepare("UPDATE employees SET salary_type = ? WHERE is_active = 1 AND role = 'employee'").run(
