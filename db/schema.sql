@@ -142,6 +142,24 @@ CREATE TABLE IF NOT EXISTS holidays (
   description TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS employee_shift_schedules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  work_date TEXT NOT NULL,
+  shift_name TEXT NOT NULL,
+  shift_start TEXT NOT NULL,
+  shift_end TEXT NOT NULL,
+  is_day_off INTEGER NOT NULL DEFAULT 0,
+  notes TEXT,
+  created_by INTEGER NOT NULL REFERENCES employees(id),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(employee_id, work_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_employee_shift_schedules_date
+  ON employee_shift_schedules(work_date, employee_id);
+
 CREATE TABLE IF NOT EXISTS notifications (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
