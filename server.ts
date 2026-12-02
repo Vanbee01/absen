@@ -1963,7 +1963,7 @@ async function startServer() {
 
   app.get('/api/shifts', requireAuth, requireAdmin, (req, res) => {
     const month = typeof req.query.month === 'string' ? req.query.month : '';
-    if (!/^\\d{4}-\\d{2}$/.test(month)) {
+    if (!/^\d{4}-\d{2}$/.test(month)) {
       return res.status(400).json({ error: 'Periode jadwal tidak valid.' });
     }
     const rows = getDb().prepare(
@@ -1991,10 +1991,10 @@ async function startServer() {
   app.post('/api/shifts', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
     const schema = z.object({
       employeeId: z.number().int().positive(),
-      workDate: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/),
+      workDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
       shiftType: z.enum(['pagi', 'siang', 'libur']),
-      shiftStart: z.string().regex(/^\\d{2}:\\d{2}$/),
-      shiftEnd: z.string().regex(/^\\d{2}:\\d{2}$/),
+      shiftStart: z.string().regex(/^\d{2}:\d{2}$/),
+      shiftEnd: z.string().regex(/^\d{2}:\d{2}$/),
       notes: z.string().max(240).optional().default(''),
     });
     const parsed = schema.safeParse(req.body);
