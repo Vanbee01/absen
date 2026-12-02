@@ -555,10 +555,13 @@ async function startServer() {
   });
 
   app.post('/api/auth/firebase', async (req, res) => {
-    const schema = z.object({ idToken: z.string().min(20) });
+    const schema = z.object({
+      idToken: z.string().min(20),
+      companySlug: z.string().min(2).max(100).default('tangcity-mall'),
+    });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Token Firebase tidak valid.' });
+      return res.status(400).json({ error: 'Token Firebase atau kode perusahaan tidak valid.' });
     }
     try {
       const decoded = await verifyFirebaseIdToken(parsed.data.idToken);
@@ -566,33 +569,41 @@ async function startServer() {
       if (!email || !decoded.email_verified) {
         return res.status(403).json({ error: 'Akun Google harus memiliki email terverifikasi.' });
       }
-      const settings = getSettingsFromDb();
-      const resolution = resolveGoogleSignIn(getDb(), {
-        email,
-        uid: decoded.uid,
-        name: decoded.name,
-        randomPasswordHash: hashPassword(Math.random().toString(36) + Date.now()),
-        defaultWorkingDays: settings.defaultWorkingDays,
-        payrollMode: settings.payrollMode,
-        nowIso: getJakartaNow().iso,
-      });
-      if (resolution.kind === 'blocked') {
-        return res.status(403).json({ error: resolution.message });
+      const company = getCompanyRegistryDb().prepare(
+        "SELECT id, name, slug FROM companies WHERE slug = ? AND status = 'active'",
+      ).get(parsed.data.companySlug) as { id: number; name: string; slug: string } | undefined;
+      if (!company) {
+        return res.status(401).json({ error: 'Kode perusahaan tidak ditemukan atau belum aktif.' });
       }
-      const row = resolution.row;
-
-      const profile = mapEmployeeRow(row);
-      const token = signJwt({
-        sub: profile.id,
-        uid: profile.uid,
-        email: profile.email,
-        role: profile.role,
-      });
-      return res.json({
-        token,
-        user: profile,
-        settings,
-        effectivePhotoMode: resolveEffectivePhotoMode(profile, settings),
+      return runWithCompanyContext(company.id, () => {
+        const settings = getSettingsFromDb();
+        const resolution = resolveGoogleSignIn(getDb(), {
+          email,
+          uid: decoded.uid,
+          name: decoded.name,
+          randomPasswordHash: hashPassword(Math.random().toString(36) + Date.now()),
+          defaultWorkingDays: settings.defaultWorkingDays,
+          payrollMode: settings.payrollMode,
+          nowIso: getJakartaNow().iso,
+        });
+        if (resolution.kind === 'blocked') {
+          return res.status(403).json({ error: resolution.message });
+        }
+        const profile = mapEmployeeRow(resolution.row);
+        const token = signJwt({
+          sub: profile.id,
+          uid: profile.uid,
+          email: profile.email,
+          role: profile.role,
+          companyId: company.id,
+        });
+        return res.json({
+          token,
+          user: profile,
+          settings,
+          effectivePhotoMode: resolveEffectivePhotoMode(profile, settings),
+          company,
+        });
       });
     } catch {
       return res.status(401).json({ error: 'Verifikasi Google Sign-In gagal.' });
@@ -628,37 +639,43 @@ async function startServer() {
   app.get('/api/photos/:filename', (req, res) => {
     const filename = req.params.filename;
     const owner = Number(req.query.owner);
+    const companyId = Number(req.query.company ?? 1);
     const exp = Number(req.query.exp);
     const sig = typeof req.query.sig === 'string' ? req.query.sig : '';
 
-    if (!verifyAssetSignature('photo', filename, owner, exp, sig)) {
-      return res.status(403).json({ error: 'Akses foto tidak sah atau tautan kedaluwarsa.' });
-    }
-    const asset = resolvePrivateAsset('photo', filename);
-    if (!asset) {
-      return res.status(404).json({ error: 'Foto tidak ditemukan.' });
-    }
-    res.setHeader('Content-Type', asset.contentType);
-    res.setHeader('Cache-Control', 'private, max-age=300');
-    return res.sendFile(asset.filePath);
+    return runWithCompanyContext(companyId, () => {
+      if (!verifyAssetSignature('photo', filename, owner, exp, sig, companyId)) {
+        return res.status(403).json({ error: 'Akses foto tidak sah atau tautan kedaluwarsa.' });
+      }
+      const asset = resolvePrivateAsset('photo', filename);
+      if (!asset) {
+        return res.status(404).json({ error: 'Foto tidak ditemukan.' });
+      }
+      res.setHeader('Content-Type', asset.contentType);
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      return res.sendFile(asset.filePath);
+    });
   });
 
   app.get('/api/attachments/:filename', (req, res) => {
     const filename = req.params.filename;
     const owner = Number(req.query.owner);
+    const companyId = Number(req.query.company ?? 1);
     const exp = Number(req.query.exp);
     const sig = typeof req.query.sig === 'string' ? req.query.sig : '';
 
-    if (!verifyAssetSignature('attachment', filename, owner, exp, sig)) {
-      return res.status(403).json({ error: 'Akses lampiran tidak sah atau tautan kedaluwarsa.' });
-    }
-    const asset = resolvePrivateAsset('attachment', filename);
-    if (!asset) {
-      return res.status(404).json({ error: 'Lampiran tidak ditemukan.' });
-    }
-    res.setHeader('Content-Type', asset.contentType);
-    res.setHeader('Cache-Control', 'private, max-age=300');
-    return res.sendFile(asset.filePath);
+    return runWithCompanyContext(companyId, () => {
+      if (!verifyAssetSignature('attachment', filename, owner, exp, sig, companyId)) {
+        return res.status(403).json({ error: 'Akses lampiran tidak sah atau tautan kedaluwarsa.' });
+      }
+      const asset = resolvePrivateAsset('attachment', filename);
+      if (!asset) {
+        return res.status(404).json({ error: 'Lampiran tidak ditemukan.' });
+      }
+      res.setHeader('Content-Type', asset.contentType);
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      return res.sendFile(asset.filePath);
+    });
   });
 
   // --- ATTENDANCE (EMPLOYEE & ADMIN) ---
