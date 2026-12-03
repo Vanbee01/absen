@@ -91,7 +91,10 @@ export function AdminWorkspace({
   onLogout,
 }: AdminWorkspaceProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
-  const companyInitials = initialSettings.companyName.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || 'HR';
+  const companyInitials =
+    initialSettings.companyName.trim().toLowerCase() === 'tangcity mall'
+      ? 'TC'
+      : initialSettings.companyName.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || 'HR';
 
   // Dashboard
   const [summary, setSummary] = useState<DashboardSummary | null>(null);

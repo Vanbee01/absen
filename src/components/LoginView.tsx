@@ -23,6 +23,7 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const companyInitials = companySlug.trim().toLowerCase() === 'tangcity-mall' ? 'TC' : 'HR';
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -67,7 +68,7 @@ export function LoginView({ onAuthenticated }: LoginViewProps) {
           <div className="space-y-5">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-lg bg-[#14B8A6] text-[#042F2E] font-bold text-lg flex items-center justify-center">
-                HR
+                {companyInitials}
               </div>
               <span className="font-bold text-xl tracking-tight text-slate-100">
                 KerjaKita

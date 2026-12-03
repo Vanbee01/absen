@@ -57,7 +57,10 @@ export function EmployeeWorkspace({
   onLogout,
 }: EmployeeWorkspaceProps) {
   const [activeTab, setActiveTab] = useState<EmployeeTab>('absen');
-  const companyInitials = settings.companyName.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || 'HR';
+  const companyInitials =
+    settings.companyName.trim().toLowerCase() === 'tangcity mall'
+      ? 'TC'
+      : settings.companyName.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || 'HR';
 
   // Today state
   const [serverDate, setServerDate] = useState<string>('');
