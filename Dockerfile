@@ -4,7 +4,8 @@ WORKDIR /app
 
 ENV PORT=3000
 
-COPY package.json package-lock.json* ./
+# This repository does not commit a package-lock.json.
+COPY package.json ./
 RUN npm install --include=dev --no-audit --no-fund
 
 COPY . .
