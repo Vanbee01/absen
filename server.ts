@@ -14,7 +14,8 @@ import {
   verifyJwt,
   verifyPassword,
 } from './src/server/auth.ts';
-import { getDb, getJakartaNow } from './src/server/database.ts';
+import { createCompanyWorkspaceDatabase, getCompanyRegistryDb, getDb, getJakartaNow } from './src/server/database.ts';
+import { runWithCompanyContext } from './src/server/tenant-context.ts';
 import { resolveGoogleSignIn } from './src/server/google-identity.ts';
 import {
   deleteEmployeePermanently,
@@ -60,6 +61,8 @@ interface AuthContext {
   uid: string;
   email: string;
   role: UserRole;
+  companyId: number;
+  membershipRole: 'owner' | 'hrd' | 'supervisor' | 'employee';
 }
 
 interface AuthedRequest extends express.Request {
@@ -360,22 +363,46 @@ async function startServer() {
     if (!payload) {
       return res.status(401).json({ error: 'Token sesi tidak valid atau sudah kedaluwarsa.' });
     }
-    const emp = getEmployeeById(payload.sub);
-    if (!emp) {
-      return res.status(401).json({ error: 'Akun karyawan tidak ditemukan atau nonaktif.' });
+    const companyId = Number(payload.companyId ?? 1);
+    if (!Number.isSafeInteger(companyId) || companyId < 1) {
+      return res.status(401).json({ error: 'Workspace pada sesi tidak valid.' });
     }
-    req.auth = {
-      employeeId: emp.id,
-      uid: emp.uid,
-      email: emp.email,
-      role: emp.role,
-    };
-    next();
+    const company = getCompanyRegistryDb()
+      .prepare("SELECT id FROM companies WHERE id = ? AND status = 'active'")
+      .get(companyId) as { id: number } | undefined;
+    if (!company) {
+      return res.status(403).json({ error: 'Workspace perusahaan tidak aktif.' });
+    }
+    return runWithCompanyContext(companyId, () => {
+      const emp = getEmployeeById(payload.sub);
+      if (!emp) {
+        return res.status(401).json({ error: 'Akun karyawan tidak ditemukan atau nonaktif.' });
+      }
+      const membership = getDb().prepare(
+        "SELECT role FROM company_memberships WHERE company_id = 1 AND employee_id = ? AND status = 'active'",
+      ).get(emp.id) as { role: 'owner' | 'hrd' | 'supervisor' | 'employee' } | undefined;
+      if (!membership) {
+        return res.status(403).json({ error: 'Akun tidak memiliki keanggotaan aktif pada workspace ini.' });
+      }
+      req.auth = {
+        employeeId: emp.id,
+        uid: emp.uid,
+        email: emp.email,
+        role: emp.role,
+        companyId,
+        membershipRole: membership.role,
+      };
+      next();
+    });
   };
 
   const requireAdmin: express.RequestHandler = (req: AuthedRequest, res, next) => {
-    if (!req.auth || req.auth.role !== 'admin') {
-      return res.status(403).json({ error: 'Akses ditolak. Hanya Admin/HRD yang diizinkan.' });
+    if (
+      !req.auth ||
+      req.auth.role !== 'admin' ||
+      !['owner', 'hrd'].includes(req.auth.membershipRole)
+    ) {
+      return res.status(403).json({ error: 'Akses ditolak. Hanya Owner atau HRD yang diizinkan.' });
     }
     next();
   };
@@ -384,6 +411,117 @@ async function startServer() {
   const loginSchema = z.object({
     identifier: z.string().min(2).max(160),
     password: z.string().min(4).max(128),
+    companySlug: z.string().min(2).max(100).default('tangcity-mall'),
+  });
+
+  app.post('/api/auth/register-company', (req, res) => {
+    const registrationKey = `register:${req.ip || 'unknown'}`;
+    const registrationRate = checkLoginRateLimit(registrationKey);
+    if (!registrationRate.allowed) {
+      res.setHeader('Retry-After', String(registrationRate.retryAfterSeconds));
+      return res.status(429).json({ error: 'Terlalu banyak pendaftaran. Coba kembali beberapa menit lagi.' });
+    }
+    const schema = z.object({
+      companyName: z.string().trim().min(2).max(120),
+      ownerName: z.string().trim().min(2).max(120),
+      email: z.string().trim().email().max(160),
+      password: z.string().min(8).max(128),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Lengkapi nama perusahaan, nama pemilik, email valid, dan kata sandi minimal 8 karakter.' });
+    }
+
+    const slugBase = parsed.data.companyName
+      .normalize('NFKD')
+      .toLowerCase()
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 70);
+    if (slugBase.length < 2) {
+      return res.status(400).json({ error: 'Nama perusahaan tidak dapat dijadikan kode workspace.' });
+    }
+
+    const registry = getCompanyRegistryDb();
+    const now = getJakartaNow();
+    let companyId = 0;
+    let companySlug = '';
+    try {
+      let candidate = slugBase;
+      let suffix = 1;
+      while (registry.prepare('SELECT id FROM companies WHERE slug = ?').get(candidate)) {
+        suffix += 1;
+        candidate = `${slugBase}-${suffix}`;
+      }
+      companySlug = candidate;
+      const inserted = registry.prepare(
+        "INSERT INTO companies (name, slug, status, created_at, updated_at) VALUES (?, ?, 'pending', ?, ?)",
+      ).run(parsed.data.companyName, companySlug, now.iso, now.iso);
+      companyId = Number(inserted.lastInsertRowid);
+
+      const tenantDb = createCompanyWorkspaceDatabase(companyId, parsed.data.companyName, now.iso);
+      const ownerNik = `OWN-${companyId}`;
+      const ownerUid = `owner-${companyId}`;
+      tenantDb.exec('BEGIN IMMEDIATE');
+      let ownerId = 0;
+      try {
+        const result = tenantDb.prepare(`
+          INSERT INTO employees (
+            uid, nik, full_name, email, password_hash, role, division, position,
+            shift_name, shift_start, shift_end, required_photo_mode,
+            salary_type, base_salary, daily_salary, allowance_transport, allowance_meal,
+            allowance_position, is_active, created_at
+          ) VALUES (?, ?, ?, ?, ?, 'admin', 'Manajemen', 'Pemilik Perusahaan',
+            'Reguler Pagi', '08:00', '17:00', 'selfie',
+            'monthly', 0, 0, 0, 0, 0, 1, ?)
+        `).run(
+          ownerUid,
+          ownerNik,
+          parsed.data.ownerName,
+          parsed.data.email.toLowerCase(),
+          hashPassword(parsed.data.password),
+          now.iso,
+        );
+        ownerId = Number(result.lastInsertRowid);
+        tenantDb.prepare(
+          "INSERT INTO company_memberships (company_id, employee_id, role, status, created_at) VALUES (1, ?, 'owner', 'active', ?)",
+        ).run(ownerId, now.iso);
+        tenantDb.exec('COMMIT');
+      } catch (error) {
+        tenantDb.exec('ROLLBACK');
+        throw error;
+      }
+      registry.prepare("UPDATE companies SET status = 'active', updated_at = ? WHERE id = ?").run(now.iso, companyId);
+
+      const profile = runWithCompanyContext(companyId, () => getEmployeeById(ownerId)!);
+      const settings = runWithCompanyContext(companyId, () => getSettingsFromDb());
+      resetLoginRateLimit(registrationKey);
+      const token = signJwt({
+        sub: profile.id,
+        uid: profile.uid,
+        email: profile.email,
+        role: profile.role,
+        companyId,
+      });
+      return res.status(201).json({
+        token,
+        user: profile,
+        settings,
+        effectivePhotoMode: resolveEffectivePhotoMode(profile, settings),
+        company: { id: companyId, name: parsed.data.companyName, slug: companySlug },
+      });
+    } catch (error) {
+      if (companyId > 0) {
+        registry.prepare('DELETE FROM companies WHERE id = ?').run(companyId);
+      }
+      const message = error instanceof Error ? error.message : '';
+      if (/UNIQUE|constraint/i.test(message)) {
+        return res.status(409).json({ error: 'Email tersebut sudah digunakan pada workspace ini.' });
+      }
+      console.error('Company registration failed:', error);
+      return res.status(500).json({ error: 'Pendaftaran perusahaan gagal. Silakan coba kembali.' });
+    }
   });
 
   app.post('/api/auth/login', (req, res) => {
@@ -402,42 +540,57 @@ async function startServer() {
     }
 
     const identifier = parsed.data.identifier.trim().toLowerCase();
-    const db = getDb();
-    const row = db
-      .prepare(
-        `SELECT * FROM employees
-         WHERE (LOWER(email) = ? OR LOWER(nik) = ?) AND is_active = 1
-         LIMIT 1`,
-      )
-      .get(identifier, identifier) as Record<string, unknown> | undefined;
-
-    if (!row || !verifyPassword(parsed.data.password, String(row.password_hash))) {
-      return res.status(401).json({ error: 'Email/NIK atau kata sandi salah.' });
+    const registry = getCompanyRegistryDb();
+    const company = registry.prepare(
+      "SELECT id, name, slug FROM companies WHERE slug = ? AND status = 'active'",
+    ).get(parsed.data.companySlug) as { id: number; name: string; slug: string } | undefined;
+    if (!company) {
+      return res.status(401).json({ error: 'Kode perusahaan tidak ditemukan atau belum aktif.' });
     }
 
-    resetLoginRateLimit(ipKey);
-    const profile = mapEmployeeRow(row);
-    const token = signJwt({
-      sub: profile.id,
-      uid: profile.uid,
-      email: profile.email,
-      role: profile.role,
-    });
-    const settings = getSettingsFromDb();
+    return runWithCompanyContext(company.id, () => {
+      const db = getDb();
+      const row = db
+        .prepare(
+          `SELECT * FROM employees
+           WHERE (LOWER(email) = ? OR LOWER(nik) = ?) AND is_active = 1
+           LIMIT 1`,
+        )
+        .get(identifier, identifier) as Record<string, unknown> | undefined;
 
-    return res.json({
-      token,
-      user: profile,
-      settings,
-      effectivePhotoMode: resolveEffectivePhotoMode(profile, settings),
+      if (!row || !verifyPassword(parsed.data.password, String(row.password_hash))) {
+        return res.status(401).json({ error: 'Email/NIK atau kata sandi salah.' });
+      }
+
+      resetLoginRateLimit(ipKey);
+      const profile = mapEmployeeRow(row);
+      const token = signJwt({
+        sub: profile.id,
+        uid: profile.uid,
+        email: profile.email,
+        role: profile.role,
+        companyId: company.id,
+      });
+      const settings = getSettingsFromDb();
+
+      return res.json({
+        token,
+        user: profile,
+        settings,
+        effectivePhotoMode: resolveEffectivePhotoMode(profile, settings),
+        company,
+      });
     });
   });
 
   app.post('/api/auth/firebase', async (req, res) => {
-    const schema = z.object({ idToken: z.string().min(20) });
+    const schema = z.object({
+      idToken: z.string().min(20),
+      companySlug: z.string().min(2).max(100).default('tangcity-mall'),
+    });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Token Firebase tidak valid.' });
+      return res.status(400).json({ error: 'Token Firebase atau kode perusahaan tidak valid.' });
     }
     try {
       const decoded = await verifyFirebaseIdToken(parsed.data.idToken);
@@ -445,33 +598,48 @@ async function startServer() {
       if (!email || !decoded.email_verified) {
         return res.status(403).json({ error: 'Akun Google harus memiliki email terverifikasi.' });
       }
-      const settings = getSettingsFromDb();
-      const resolution = resolveGoogleSignIn(getDb(), {
-        email,
-        uid: decoded.uid,
-        name: decoded.name,
-        randomPasswordHash: hashPassword(Math.random().toString(36) + Date.now()),
-        defaultWorkingDays: settings.defaultWorkingDays,
-        payrollMode: settings.payrollMode,
-        nowIso: getJakartaNow().iso,
-      });
-      if (resolution.kind === 'blocked') {
-        return res.status(403).json({ error: resolution.message });
+      const company = getCompanyRegistryDb().prepare(
+        "SELECT id, name, slug FROM companies WHERE slug = ? AND status = 'active'",
+      ).get(parsed.data.companySlug) as { id: number; name: string; slug: string } | undefined;
+      if (!company) {
+        return res.status(401).json({ error: 'Kode perusahaan tidak ditemukan atau belum aktif.' });
       }
-      const row = resolution.row;
-
-      const profile = mapEmployeeRow(row);
-      const token = signJwt({
-        sub: profile.id,
-        uid: profile.uid,
-        email: profile.email,
-        role: profile.role,
-      });
-      return res.json({
-        token,
-        user: profile,
-        settings,
-        effectivePhotoMode: resolveEffectivePhotoMode(profile, settings),
+      return runWithCompanyContext(company.id, () => {
+        const settings = getSettingsFromDb();
+        const resolution = resolveGoogleSignIn(getDb(), {
+          email,
+          uid: decoded.uid,
+          name: decoded.name,
+          randomPasswordHash: hashPassword(Math.random().toString(36) + Date.now()),
+          defaultWorkingDays: settings.defaultWorkingDays,
+          payrollMode: settings.payrollMode,
+          nowIso: getJakartaNow().iso,
+          allowAutoProvision: company.id === 1,
+          allowOwnerRecovery: company.id === 1,
+        });
+        if (resolution.kind === 'blocked') {
+          return res.status(403).json({ error: resolution.message });
+        }
+        if (resolution.kind === 'created') {
+          getDb().prepare(
+            "INSERT OR IGNORE INTO company_memberships (company_id, employee_id, role, status, created_at) VALUES (1, ?, 'employee', 'active', ?)",
+          ).run(Number(resolution.row.id), getJakartaNow().iso);
+        }
+        const profile = mapEmployeeRow(resolution.row);
+        const token = signJwt({
+          sub: profile.id,
+          uid: profile.uid,
+          email: profile.email,
+          role: profile.role,
+          companyId: company.id,
+        });
+        return res.json({
+          token,
+          user: profile,
+          settings,
+          effectivePhotoMode: resolveEffectivePhotoMode(profile, settings),
+          company,
+        });
       });
     } catch {
       return res.status(401).json({ error: 'Verifikasi Google Sign-In gagal.' });
@@ -507,37 +675,55 @@ async function startServer() {
   app.get('/api/photos/:filename', (req, res) => {
     const filename = req.params.filename;
     const owner = Number(req.query.owner);
+    const companyId = Number(req.query.company ?? 1);
     const exp = Number(req.query.exp);
     const sig = typeof req.query.sig === 'string' ? req.query.sig : '';
+    const activeCompany = Number.isSafeInteger(companyId) && companyId >= 1
+      ? getCompanyRegistryDb().prepare("SELECT id FROM companies WHERE id = ? AND status = 'active'").get(companyId)
+      : null;
+    if (!activeCompany) {
+      return res.status(403).json({ error: 'Workspace file tidak aktif atau tidak valid.' });
+    }
 
-    if (!verifyAssetSignature('photo', filename, owner, exp, sig)) {
-      return res.status(403).json({ error: 'Akses foto tidak sah atau tautan kedaluwarsa.' });
-    }
-    const asset = resolvePrivateAsset('photo', filename);
-    if (!asset) {
-      return res.status(404).json({ error: 'Foto tidak ditemukan.' });
-    }
-    res.setHeader('Content-Type', asset.contentType);
-    res.setHeader('Cache-Control', 'private, max-age=300');
-    return res.sendFile(asset.filePath);
+    return runWithCompanyContext(companyId, () => {
+      if (!verifyAssetSignature('photo', filename, owner, exp, sig, companyId)) {
+        return res.status(403).json({ error: 'Akses foto tidak sah atau tautan kedaluwarsa.' });
+      }
+      const asset = resolvePrivateAsset('photo', filename);
+      if (!asset) {
+        return res.status(404).json({ error: 'Foto tidak ditemukan.' });
+      }
+      res.setHeader('Content-Type', asset.contentType);
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      return res.sendFile(asset.filePath);
+    });
   });
 
   app.get('/api/attachments/:filename', (req, res) => {
     const filename = req.params.filename;
     const owner = Number(req.query.owner);
+    const companyId = Number(req.query.company ?? 1);
     const exp = Number(req.query.exp);
     const sig = typeof req.query.sig === 'string' ? req.query.sig : '';
+    const activeCompany = Number.isSafeInteger(companyId) && companyId >= 1
+      ? getCompanyRegistryDb().prepare("SELECT id FROM companies WHERE id = ? AND status = 'active'").get(companyId)
+      : null;
+    if (!activeCompany) {
+      return res.status(403).json({ error: 'Workspace file tidak aktif atau tidak valid.' });
+    }
 
-    if (!verifyAssetSignature('attachment', filename, owner, exp, sig)) {
-      return res.status(403).json({ error: 'Akses lampiran tidak sah atau tautan kedaluwarsa.' });
-    }
-    const asset = resolvePrivateAsset('attachment', filename);
-    if (!asset) {
-      return res.status(404).json({ error: 'Lampiran tidak ditemukan.' });
-    }
-    res.setHeader('Content-Type', asset.contentType);
-    res.setHeader('Cache-Control', 'private, max-age=300');
-    return res.sendFile(asset.filePath);
+    return runWithCompanyContext(companyId, () => {
+      if (!verifyAssetSignature('attachment', filename, owner, exp, sig, companyId)) {
+        return res.status(403).json({ error: 'Akses lampiran tidak sah atau tautan kedaluwarsa.' });
+      }
+      const asset = resolvePrivateAsset('attachment', filename);
+      if (!asset) {
+        return res.status(404).json({ error: 'Lampiran tidak ditemukan.' });
+      }
+      res.setHeader('Content-Type', asset.contentType);
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      return res.sendFile(asset.filePath);
+    });
   });
 
   // --- ATTENDANCE (EMPLOYEE & ADMIN) ---
@@ -1247,6 +1433,7 @@ async function startServer() {
       rawBase > 0 ? rawBase : deriveMonthlySalary(dailySalary, settings.defaultWorkingDays);
 
     try {
+      db.exec('BEGIN IMMEDIATE');
       const insert = db
         .prepare(
           `INSERT INTO employees (
@@ -1277,9 +1464,14 @@ async function startServer() {
           Math.round(parsed.data.allowancePosition),
           now.iso,
         );
+      db.prepare(
+        'INSERT INTO company_memberships (company_id, employee_id, role, status, created_at) VALUES (1, ?, ?, \'active\', ?)',
+      ).run(Number(insert.lastInsertRowid), parsed.data.role === 'admin' ? 'hrd' : 'employee', now.iso);
+      db.exec('COMMIT');
       const created = getEmployeeById(Number(insert.lastInsertRowid));
       return res.status(201).json({ employee: created });
     } catch {
+      try { db.exec('ROLLBACK'); } catch { /* transaksi mungkin sudah di-commit */ }
       return res.status(409).json({ error: 'NIK atau Email sudah terdaftar pada sistem.' });
     }
   });
@@ -1295,6 +1487,12 @@ async function startServer() {
     if (!existing) {
       return res.status(404).json({ error: 'Data karyawan tidak ditemukan.' });
     }
+    const membership = db.prepare(
+      'SELECT role FROM company_memberships WHERE company_id = 1 AND employee_id = ?',
+    ).get(id) as { role: string } | undefined;
+    if (membership?.role === 'owner' && parsed.data.role !== 'admin') {
+      return res.status(403).json({ error: 'Peran pemilik perusahaan tidak dapat diturunkan.' });
+    }
 
     const settings = getSettingsFromDb();
     const rawDaily = Math.round(parsed.data.dailySalary ?? 0);
@@ -1305,6 +1503,7 @@ async function startServer() {
       rawBase > 0 ? rawBase : deriveMonthlySalary(dailySalary, settings.defaultWorkingDays);
 
     try {
+      db.exec('BEGIN IMMEDIATE');
       db.prepare(
         `UPDATE employees SET
           nik = ?, full_name = ?, email = ?, role = ?, division = ?, position = ?,
@@ -1330,6 +1529,9 @@ async function startServer() {
         Math.round(parsed.data.allowancePosition),
         id,
       );
+      db.prepare(
+        "UPDATE company_memberships SET role = ? WHERE company_id = 1 AND employee_id = ? AND role <> 'owner'",
+      ).run(parsed.data.role === 'admin' ? 'hrd' : 'employee', id);
 
       if (parsed.data.password) {
         db.prepare('UPDATE employees SET password_hash = ? WHERE id = ?').run(
@@ -1337,9 +1539,11 @@ async function startServer() {
           id,
         );
       }
+      db.exec('COMMIT');
 
       return res.json({ employee: getEmployeeById(id) });
     } catch {
+      try { db.exec('ROLLBACK'); } catch { /* transaksi mungkin sudah di-commit */ }
       return res.status(409).json({ error: 'NIK atau Email bentrok dengan karyawan lain.' });
     }
   });
@@ -1350,6 +1554,12 @@ async function startServer() {
       return res.status(400).json({ error: 'Anda tidak dapat menonaktifkan akun Anda sendiri.' });
     }
     const db = getDb();
+    const membership = db.prepare(
+      'SELECT role FROM company_memberships WHERE company_id = 1 AND employee_id = ?',
+    ).get(id) as { role: string } | undefined;
+    if (membership?.role === 'owner') {
+      return res.status(403).json({ error: 'Pemilik workspace tidak dapat dinonaktifkan dari menu karyawan.' });
+    }
     db.prepare('UPDATE employees SET is_active = 0 WHERE id = ?').run(id);
     return res.json({ ok: true });
   });
@@ -1388,6 +1598,12 @@ async function startServer() {
         return res
           .status(400)
           .json({ error: 'Konfirmasi NIK wajib diisi untuk menghapus karyawan.' });
+      }
+      const targetMembership = getDb().prepare(
+        'SELECT role FROM company_memberships WHERE company_id = 1 AND employee_id = ?',
+      ).get(id) as { role: string } | undefined;
+      if (targetMembership?.role === 'owner') {
+        return res.status(403).json({ error: 'Pemilik workspace tidak dapat dihapus.' });
       }
       const actor = getEmployeeById(req.auth!.employeeId);
       try {
@@ -1841,7 +2057,7 @@ async function startServer() {
     });
   });
 
-  app.put('/api/settings', requireAuth, requireAdmin, (req, res) => {
+  app.put('/api/settings', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
     const schema = z.object({
       companyName: z.string().min(2).max(120),
       companyAddress: z.string().min(4).max(240),
@@ -1898,6 +2114,9 @@ async function startServer() {
       d.bpjsTkRate,
       now.iso,
     );
+    getCompanyRegistryDb().prepare(
+      'UPDATE companies SET name = ?, updated_at = ? WHERE id = ?',
+    ).run(d.companyName.trim(), now.iso, req.auth!.companyId);
 
     if (d.applyPayrollModeToAllEmployees) {
       db.prepare("UPDATE employees SET salary_type = ? WHERE is_active = 1 AND role = 'employee'").run(

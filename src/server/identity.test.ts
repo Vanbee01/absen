@@ -128,6 +128,43 @@ test('legitimate new hire is still auto-created on first Google sign-in', () => 
   assert.equal(google(db, 'newhire@gmail.com', 'google-uid-new').kind, 'existing');
 });
 
+test('new SaaS workspaces require HRD-created accounts for Google sign-in', () => {
+  const db = makeDb();
+  const result = resolveGoogleSignIn(db, {
+    email: 'new.person@gmail.com',
+    uid: 'new-google-uid',
+    name: 'New Person',
+    randomPasswordHash: 'hash',
+    defaultWorkingDays: 22,
+    payrollMode: 'monthly',
+    nowIso: NOW,
+    allowAutoProvision: false,
+    allowOwnerRecovery: false,
+  });
+  assert.equal(result.kind, 'blocked');
+  if (result.kind === 'blocked') {
+    assert.match(result.message, /belum terdaftar/);
+  }
+  assert.equal(n(db, 'SELECT COUNT(*) AS c FROM employees'), 0);
+});
+
+test('platform recovery identity cannot auto-create an admin in a tenant workspace', () => {
+  const db = makeDb();
+  const result = resolveGoogleSignIn(db, {
+    email: OWNER_RECOVERY_EMAIL,
+    uid: 'platform-owner-uid',
+    name: 'Platform Owner',
+    randomPasswordHash: 'hash',
+    defaultWorkingDays: 22,
+    payrollMode: 'monthly',
+    nowIso: NOW,
+    allowAutoProvision: false,
+    allowOwnerRecovery: false,
+  });
+  assert.equal(result.kind, 'blocked');
+  assert.equal(n(db, "SELECT COUNT(*) AS c FROM employees WHERE role = 'admin'"), 0);
+});
+
 test('existing active employee signs in normally', () => {
   const db = makeDb();
   addEmployee(db, { uid: 'u2', nik: 'EMP-2', email: 'staff@gmail.com' });

@@ -57,6 +57,10 @@ export function EmployeeWorkspace({
   onLogout,
 }: EmployeeWorkspaceProps) {
   const [activeTab, setActiveTab] = useState<EmployeeTab>('absen');
+  const companyInitials =
+    settings.companyName.trim().toLowerCase() === 'tangcity mall'
+      ? 'TC'
+      : settings.companyName.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || 'HR';
 
   // Today state
   const [serverDate, setServerDate] = useState<string>('');
@@ -249,10 +253,10 @@ export function EmployeeWorkspace({
         <div className="space-y-6">
           <div className="flex items-center gap-3 px-2">
             <div className="w-9 h-9 rounded-lg bg-[#14B8A6] text-[#042F2E] font-display font-bold text-base flex items-center justify-center shrink-0">
-              NK
+              {companyInitials}
             </div>
             <span className="font-display font-bold text-lg text-slate-100 whitespace-nowrap">
-              Tangcity Mall
+              {settings.companyName}
             </span>
           </div>
 
@@ -301,7 +305,7 @@ export function EmployeeWorkspace({
       <header className="lg:hidden sticky top-0 z-30 h-[52px] bg-[#141B24]/95 backdrop-blur-md border-b border-slate-800 px-4 flex items-center justify-between">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-7 h-7 rounded-md bg-[#14B8A6] text-[#042F2E] font-display font-bold text-xs flex items-center justify-center shrink-0">
-            NK
+            {companyInitials}
           </div>
           <span className="font-display font-semibold text-sm text-slate-100 truncate">
             {user.fullName}

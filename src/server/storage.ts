@@ -2,17 +2,29 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { getCompanyContext } from './tenant-context.ts';
 
-const DATA_ROOT = path.resolve(process.cwd(), '.data');
-const PHOTOS_DIR = path.resolve(DATA_ROOT, 'uploads', 'photos');
-const ATTACHMENTS_DIR = path.resolve(DATA_ROOT, 'uploads', 'attachments');
+const DATA_ROOT = path.resolve(process.env.APP_DATA_DIR || path.resolve(process.cwd(), '.data'));
+function getPhotosDir(): string {
+  const companyId = getCompanyContext();
+  return companyId === 1
+    ? path.resolve(DATA_ROOT, 'uploads', 'photos')
+    : path.resolve(DATA_ROOT, 'companies', String(companyId), 'uploads', 'photos');
+}
+
+function getAttachmentsDir(): string {
+  const companyId = getCompanyContext();
+  return companyId === 1
+    ? path.resolve(DATA_ROOT, 'uploads', 'attachments')
+    : path.resolve(DATA_ROOT, 'companies', String(companyId), 'uploads', 'attachments');
+}
 
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
 const MAX_ATTACHMENT_BYTES = 3 * 1024 * 1024;
 
 export function ensureStorageDirs(): void {
-  fs.mkdirSync(PHOTOS_DIR, { recursive: true });
-  fs.mkdirSync(ATTACHMENTS_DIR, { recursive: true });
+  fs.mkdirSync(getPhotosDir(), { recursive: true });
+  fs.mkdirSync(getAttachmentsDir(), { recursive: true });
 }
 
 function detectImageType(buf: Buffer): { ext: string; mime: string } | null {
@@ -70,8 +82,9 @@ export function saveAttendancePhoto(dataUrl: string): string {
     throw new Error('Format foto harus berupa JPEG, PNG, atau WebP yang valid.');
   }
   const filename = `${crypto.randomUUID()}.${detected.ext}`;
-  const target = path.resolve(PHOTOS_DIR, filename);
-  if (!target.startsWith(PHOTOS_DIR + path.sep)) {
+  const photosDir = getPhotosDir();
+  const target = path.resolve(photosDir, filename);
+  if (!target.startsWith(photosDir + path.sep)) {
     throw new Error('Path penyimpanan foto tidak valid.');
   }
   fs.writeFileSync(target, buf);
@@ -92,8 +105,9 @@ export function saveLeaveAttachment(
     throw new Error('Format lampiran harus berupa PDF, JPEG, PNG, atau WebP.');
   }
   const filename = `${crypto.randomUUID()}.${detected.ext}`;
-  const target = path.resolve(ATTACHMENTS_DIR, filename);
-  if (!target.startsWith(ATTACHMENTS_DIR + path.sep)) {
+  const attachmentsDir = getAttachmentsDir();
+  const target = path.resolve(attachmentsDir, filename);
+  if (!target.startsWith(attachmentsDir + path.sep)) {
     throw new Error('Path penyimpanan lampiran tidak valid.');
   }
   fs.writeFileSync(target, buf);
@@ -111,7 +125,7 @@ export function resolvePrivateAsset(
   if (!/^[a-zA-Z0-9_.\-]+$/.test(filename)) {
     return null;
   }
-  const baseDir = kind === 'photo' ? PHOTOS_DIR : ATTACHMENTS_DIR;
+  const baseDir = kind === 'photo' ? getPhotosDir() : getAttachmentsDir();
   const resolved = path.resolve(baseDir, filename);
   if (!resolved.startsWith(baseDir + path.sep)) {
     return null;
@@ -161,7 +175,8 @@ export function ensureSeedSamplePhoto(
   accentRgb: [number, number, number],
 ): string {
   ensureStorageDirs();
-  const target = path.resolve(PHOTOS_DIR, filename);
+  const photosDir = getPhotosDir();
+  const target = path.resolve(photosDir, filename);
   if (fs.existsSync(target)) {
     return filename;
   }
@@ -226,7 +241,7 @@ export function deletePrivateAssets(
   kind: 'photo' | 'attachment',
   filenames: string[],
 ): number {
-  const baseDir = kind === 'photo' ? PHOTOS_DIR : ATTACHMENTS_DIR;
+  const baseDir = kind === 'photo' ? getPhotosDir() : getAttachmentsDir();
   let removed = 0;
   for (const filename of new Set(filenames)) {
     if (!/^[a-zA-Z0-9_.\-]+$/.test(filename)) continue;

@@ -1,9 +1,29 @@
+name: Validate application
+
 on:
-  push:
-    branches:
-      - main
-      - feat/multi-tenant-foundation
   pull_request:
-    branches:
-      - main
-  workflow_dispatch:
+    branches: [main]
+  push:
+    branches: [main, feat/multi-tenant-foundation]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Run automated tests
+        run: npm test
+      - name: Type-check
+        run: npm run lint
+      - name: Build frontend
+        run: npm run build

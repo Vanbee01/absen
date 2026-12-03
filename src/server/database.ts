@@ -1,7 +1,9 @@
 import fs from 'node:fs';
+import { getCompanyContext } from './tenant-context.ts';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { hashPassword } from './auth.ts';
+import { ensureMultiTenantFoundation } from './tenancy-migration.ts';
 import { ensureSeedSamplePhoto } from './storage.ts';
 import {
   calculatePayslip,
@@ -9,11 +11,13 @@ import {
   generateSlipNumber,
 } from '../shared/payroll.ts';
 
-const DB_DIR = path.resolve(process.cwd(), '.data');
+const DB_DIR = path.resolve(process.env.APP_DATA_DIR || path.resolve(process.cwd(), '.data'));
 const DB_PATH = path.resolve(DB_DIR, 'nusakerja.db');
 const SCHEMA_PATH = path.resolve(process.cwd(), 'db', 'schema.sql');
 
 let dbInstance: DatabaseSync | null = null;
+const companyDbInstances = new Map<number, DatabaseSync>();
+const COMPANY_DB_DIR = path.resolve(DB_DIR, 'companies');
 
 export function getJakartaNow(): {
   iso: string;
@@ -63,6 +67,17 @@ function ensureColumn(
 }
 
 function ensureSchemaMigrations(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS record_deletion_audit (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      entity_type TEXT NOT NULL,
+      record_id INTEGER NOT NULL,
+      employee_id INTEGER,
+      deleted_by INTEGER NOT NULL,
+      snapshot_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+  `);
   // Tombstone penghapusan karyawan: tabel lama (jika ada) belum punya email/uid.
   ensureColumn(db, 'employee_deletion_log', 'deleted_email', 'TEXT');
   ensureColumn(db, 'employee_deletion_log', 'deleted_uid', 'TEXT');
@@ -145,21 +160,85 @@ function ensureSchemaMigrations(db: DatabaseSync): void {
   );
 }
 
-export function getDb(): DatabaseSync {
-  if (dbInstance) return dbInstance;
-  fs.mkdirSync(DB_DIR, { recursive: true });
-  const db = new DatabaseSync(DB_PATH);
+function initializeDatabase(
+  dbPath: string,
+  companyName: string,
+  includeDemoData: boolean,
+  isLegacyWorkspace: boolean,
+): DatabaseSync {
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA journal_mode = WAL;');
   const schemaSql = fs.readFileSync(SCHEMA_PATH, 'utf8');
   db.exec(schemaSql);
   ensureSchemaMigrations(db);
-  seedInitialData(db);
-  dbInstance = db;
+  seedInitialData(db, companyName, includeDemoData, isLegacyWorkspace);
+  ensureMultiTenantFoundation(db, getJakartaNow().iso);
+  return db;
+}
+
+function getLegacyDb(): DatabaseSync {
+  if (dbInstance) return dbInstance;
+  const includeDemoData = process.env.NODE_ENV !== 'production' && !process.env.RAILWAY_ENVIRONMENT;
+  dbInstance = initializeDatabase(DB_PATH, 'Tangcity Mall', includeDemoData, true);
   return dbInstance;
 }
 
-function seedInitialData(db: DatabaseSync): void {
+/** Central registry remains in the original persistent database. */
+export function getCompanyRegistryDb(): DatabaseSync {
+  return getLegacyDb();
+}
+
+/** Create/open an isolated SQLite database for a newly registered company. */
+export function createCompanyWorkspaceDatabase(
+  companyId: number,
+  companyName: string,
+  nowIso: string,
+): DatabaseSync {
+  if (!Number.isSafeInteger(companyId) || companyId < 2) {
+    throw new Error('ID workspace perusahaan tidak valid.');
+  }
+  const existing = companyDbInstances.get(companyId);
+  if (existing) return existing;
+  const dbPath = path.resolve(COMPANY_DB_DIR, `company-${companyId}.db`);
+  if (!dbPath.startsWith(COMPANY_DB_DIR + path.sep)) {
+    throw new Error('Lokasi database perusahaan tidak valid.');
+  }
+  const db = initializeDatabase(dbPath, companyName, false, false);
+  // A workspace is initialized empty; registration inserts its first owner.
+  companyDbInstances.set(companyId, db);
+  return db;
+}
+
+function getCompanyWorkspaceDatabase(companyId: number): DatabaseSync {
+  const existing = companyDbInstances.get(companyId);
+  if (existing) return existing;
+  const dbPath = path.resolve(COMPANY_DB_DIR, `company-${companyId}.db`);
+  if (!dbPath.startsWith(COMPANY_DB_DIR + path.sep) || !fs.existsSync(dbPath)) {
+    throw new Error('Database workspace perusahaan tidak ditemukan.');
+  }
+  const db = initializeDatabase(dbPath, 'Workspace', false, false);
+  companyDbInstances.set(companyId, db);
+  return db;
+}
+
+/**
+ * All existing application queries use getDb(). Request-scoped company context
+ * transparently routes them to an isolated database file, so legacy queries
+ * cannot accidentally read another company's records.
+ */
+export function getDb(): DatabaseSync {
+  const companyId = getCompanyContext();
+  return companyId === 1 ? getLegacyDb() : getCompanyWorkspaceDatabase(companyId);
+}
+
+function seedInitialData(
+  db: DatabaseSync,
+  companyName = 'Tangcity Mall',
+  includeDemoData = true,
+  isLegacyWorkspace = true,
+): void {
   const now = getJakartaNow();
   const settingsCount = db
     .prepare('SELECT COUNT(*) as cnt FROM company_settings')
@@ -175,13 +254,13 @@ function seedInitialData(db: DatabaseSync): void {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       1,
-      'Tangcity Mall',
-      'Jl. Jend. Sudirman Kav. 52-53, Jakarta Selatan',
+      companyName,
+      isLegacyWorkspace ? 'Jl. Jend. Sudirman Kav. 52-53, Jakarta Selatan' : 'Alamat kantor belum diatur',
       '08:00',
       '17:00',
       15,
-      -6.2241,
-      106.8095,
+      isLegacyWorkspace ? -6.2241 : 0,
+      isLegacyWorkspace ? 106.8095 : 0,
       250,
       JSON.stringify({
         'Operasional Lapangan': 'location',
@@ -202,7 +281,7 @@ function seedInitialData(db: DatabaseSync): void {
     );
   }
 
-  db.prepare("UPDATE company_settings SET company_name = 'Tangcity Mall' WHERE company_name = 'PT Nusantara Kerja Mandiri'").run();
+  db.prepare("UPDATE company_settings SET company_name = ? WHERE company_name = 'PT Nusantara Kerja Mandiri'").run(companyName);
 
   const holidayCount = db
     .prepare('SELECT COUNT(*) as cnt FROM holidays')
@@ -214,6 +293,8 @@ function seedInitialData(db: DatabaseSync): void {
     insertHoliday.run('2026-12-25', 'Hari Raya Natal');
     insertHoliday.run('2027-01-01', 'Tahun Baru Masehi');
   }
+
+  if (!includeDemoData) return;
 
   const empCount = db
     .prepare('SELECT COUNT(*) as cnt FROM employees')

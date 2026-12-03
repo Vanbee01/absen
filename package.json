@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/shared/payroll.test.ts src/server/identity.test.ts"
+    "test": "sh -c 'tmpdir=$(mktemp -d); trap \"rm -rf $tmpdir\" EXIT; APP_DATA_DIR=$tmpdir tsx --test src/shared/payroll.test.ts src/server/identity.test.ts src/server/tenancy-migration.test.ts src/server/tenant-isolation.test.ts'"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

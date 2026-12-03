@@ -4,6 +4,7 @@ import { initializeApp, getApps } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
 import type { UserRole } from '../shared/types.ts';
+import { getCompanyContext } from './tenant-context.ts';
 
 if (!getApps().length && firebaseConfig.projectId) {
   initializeApp({
@@ -13,9 +14,13 @@ if (!getApps().length && firebaseConfig.projectId) {
 
 const ADMIN_AUTH = getApps().length ? getAuth() : null;
 
+const configuredJwtSecret = process.env.JWT_SECRET?.trim() ?? '';
+if ((process.env.NODE_ENV === 'production' || process.env.RAILWAY_ENVIRONMENT) && configuredJwtSecret.length < 16) {
+  throw new Error('JWT_SECRET wajib diatur (minimal 16 karakter) pada lingkungan produksi.');
+}
 const RUNTIME_JWT_SECRET =
-  process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length >= 16
-    ? process.env.JWT_SECRET.trim()
+  configuredJwtSecret.length >= 16
+    ? configuredJwtSecret
     : crypto.randomBytes(32).toString('hex');
 
 export interface JwtPayload {
@@ -23,6 +28,8 @@ export interface JwtPayload {
   uid: string;
   email: string;
   role: UserRole;
+  /** Company workspace id; legacy sessions without this claim belong to Tangcity Mall. */
+  companyId?: number;
   exp: number;
   iat: number;
 }
@@ -57,6 +64,7 @@ export function signJwt(
   const now = Math.floor(Date.now() / 1000);
   const payload: JwtPayload = {
     ...claims,
+    companyId: claims.companyId ?? 1,
     iat: now,
     exp: now + ttlSeconds,
   };
@@ -102,15 +110,16 @@ export function signAssetPath(
   filename: string,
   ownerEmployeeId: number,
   ttlSeconds = 60 * 30,
+  companyId = getCompanyContext(),
 ): string {
   const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
-  const message = `${kind}:${filename}:${ownerEmployeeId}:${exp}`;
+  const message = `${kind}:${companyId}:${filename}:${ownerEmployeeId}:${exp}`;
   const sig = crypto
     .createHmac('sha256', RUNTIME_JWT_SECRET)
     .update(message)
     .digest('hex');
   const route = kind === 'photo' ? '/api/photos' : '/api/attachments';
-  return `${route}/${encodeURIComponent(filename)}?owner=${ownerEmployeeId}&exp=${exp}&sig=${sig}`;
+  return `${route}/${encodeURIComponent(filename)}?owner=${ownerEmployeeId}&company=${companyId}&exp=${exp}&sig=${sig}`;
 }
 
 export function verifyAssetSignature(
@@ -119,11 +128,12 @@ export function verifyAssetSignature(
   ownerEmployeeId: number,
   exp: number,
   sig: string,
+  companyId = 1,
 ): boolean {
   if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) {
     return false;
   }
-  const message = `${kind}:${filename}:${ownerEmployeeId}:${exp}`;
+  const message = `${kind}:${companyId}:${filename}:${ownerEmployeeId}:${exp}`;
   const expected = crypto
     .createHmac('sha256', RUNTIME_JWT_SECRET)
     .update(message)
