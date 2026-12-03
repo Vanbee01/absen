@@ -54,6 +54,13 @@ Aplikasi web full-stack untuk perusahaan di Indonesia: absensi berbasis foto kam
 - Kode workspace perusahaan baru ditampilkan di sidebar dashboard HR.
 - Setiap database perusahaan disimpan sebagai file terpisah; seluruh folder `.data` harus berada di persistent volume Railway dan masuk dalam prosedur backup.
 
+## Super Admin Platform
+- Dashboard pengelola seluruh workspace tersedia pada route `/super-admin`.
+- Login Super Admin terpisah dari login HRD/Owner. Backend hanya menerima kredensial yang dikonfigurasi melalui environment `SUPER_ADMIN_EMAIL` dan `SUPER_ADMIN_PASSWORD`.
+- Kata sandi minimal 12 karakter. Simpan kredensial sebagai Railway service variables; jangan pernah memasukkannya ke repository.
+- Dashboard menampilkan ringkasan jumlah perusahaan/karyawan, pencarian workspace, serta aksi mengaktifkan dan menonaktifkan perusahaan. Penghapusan workspace tidak disediakan agar data perusahaan tidak terhapus secara tidak sengaja.
+- Token Super Admin berlaku 4 jam dan disimpan di memori browser saja. Endpoint pengelolaan perusahaan dilindungi middleware khusus Super Admin.
+
 ## Batasan Operasional untuk Skala SaaS
 Implementasi awal memakai satu file SQLite per perusahaan pada persistent volume Railway. Ini memberi isolasi data yang jelas untuk tahap awal, tetapi aplikasi harus tetap berjalan dengan satu replica dan satu region selama masih memakai volume SQLite lokal. Jangan menambah replica/region atau menghapus volume. Untuk skala besar dan high availability, tahap berikutnya adalah migrasi ke PostgreSQL terkelola dengan tenant isolation di database serta object storage untuk foto/lampiran.
 

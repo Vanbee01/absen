@@ -456,3 +456,49 @@ export async function markNotificationRead(id: number): Promise<{ ok: boolean }>
     body: '{}',
   });
 }
+
+
+export interface SuperAdminCompany {
+  id: number;
+  name: string;
+  slug: string;
+  status: 'active' | 'suspended' | 'pending';
+  createdAt: string;
+  updatedAt: string;
+  employeeCount: number;
+  activeEmployeeCount: number;
+}
+
+export interface SuperAdminOverview {
+  stats: {
+    totalCompanies: number;
+    activeCompanies: number;
+    suspendedCompanies: number;
+    pendingCompanies: number;
+    totalEmployees: number;
+    activeEmployees: number;
+  };
+  companies: SuperAdminCompany[];
+}
+
+export async function loginSuperAdmin(email: string, password: string): Promise<void> {
+  const data = await apiRequest<{ token: string }>('/api/super-admin/login', {
+    method: 'POST',
+    body: JSON.stringify({ email, password }),
+  });
+  setAuthToken(data.token);
+}
+
+export async function fetchSuperAdminOverview(): Promise<SuperAdminOverview> {
+  return apiRequest('/api/super-admin/overview');
+}
+
+export async function setSuperAdminCompanyStatus(
+  companyId: number,
+  status: 'active' | 'suspended',
+): Promise<void> {
+  await apiRequest(`/api/super-admin/companies/${companyId}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status }),
+  });
+}

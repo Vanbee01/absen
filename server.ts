@@ -1,4 +1,5 @@
 import express from 'express';
+import { timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
@@ -406,6 +407,120 @@ async function startServer() {
     }
     next();
   };
+
+
+  const requirePlatformSuperAdmin: express.RequestHandler = (req, res, next) => {
+    const header = req.headers.authorization || '';
+    const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+    const payload = token ? verifyJwt(token) : null;
+    if (!payload || payload.uid !== 'platform-super-admin' || payload.role !== 'admin') {
+      return res.status(403).json({ error: 'Akses khusus Super Admin diperlukan.' });
+    }
+    next();
+  };
+
+  // --- PLATFORM SUPER ADMIN ---
+  app.post('/api/super-admin/login', (req, res) => {
+    const rateKey = `super-admin:${req.ip || 'unknown'}`;
+    const rate = checkLoginRateLimit(rateKey);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+      return res.status(429).json({ error: 'Terlalu banyak percobaan masuk. Coba kembali beberapa menit lagi.' });
+    }
+    const parsed = z.object({
+      email: z.string().trim().email().max(160),
+      password: z.string().min(1).max(256),
+    }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Email dan kata sandi wajib diisi.' });
+
+    const configuredEmail = (process.env.SUPER_ADMIN_EMAIL || '').trim().toLowerCase();
+    const configuredPassword = process.env.SUPER_ADMIN_PASSWORD || '';
+    if (!configuredEmail || configuredPassword.length < 12) {
+      return res.status(503).json({ error: 'Akun Super Admin belum dikonfigurasi. Atur SUPER_ADMIN_EMAIL dan SUPER_ADMIN_PASSWORD pada Railway.' });
+    }
+    const suppliedPassword = Buffer.from(parsed.data.password);
+    const expectedPassword = Buffer.from(configuredPassword);
+    const passwordMatches = suppliedPassword.length === expectedPassword.length &&
+      timingSafeEqual(suppliedPassword, expectedPassword);
+    if (parsed.data.email.toLowerCase() !== configuredEmail || !passwordMatches) {
+      return res.status(401).json({ error: 'Email atau kata sandi Super Admin salah.' });
+    }
+
+    resetLoginRateLimit(rateKey);
+    const token = signJwt({
+      sub: 0,
+      uid: 'platform-super-admin',
+      email: configuredEmail,
+      role: 'admin',
+      companyId: 1,
+    }, 60 * 60 * 4);
+    return res.json({ token, admin: { email: configuredEmail, role: 'super_admin' } });
+  });
+
+  app.get('/api/super-admin/overview', requirePlatformSuperAdmin, (_req, res) => {
+    const registry = getCompanyRegistryDb();
+    const rows = registry.prepare(
+      'SELECT id, name, slug, status, created_at, updated_at FROM companies ORDER BY created_at DESC, id DESC',
+    ).all() as Array<{ id: number; name: string; slug: string; status: string; created_at: string; updated_at: string }>;
+
+    let totalEmployees = 0;
+    let activeEmployees = 0;
+    const companies = rows.map((company) => {
+      let employeeCount = 0;
+      let activeEmployeeCount = 0;
+      try {
+        const counts = runWithCompanyContext(company.id, () => getDb().prepare(
+          'SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END), 0) AS active FROM employees',
+        ).get()) as { total: number; active: number };
+        employeeCount = Number(counts.total || 0);
+        activeEmployeeCount = Number(counts.active || 0);
+      } catch (error) {
+        console.error(`Unable to read company summary for workspace ${company.id}:`, error);
+      }
+      totalEmployees += employeeCount;
+      activeEmployees += activeEmployeeCount;
+      return {
+        id: company.id,
+        name: company.name,
+        slug: company.slug,
+        status: company.status,
+        createdAt: company.created_at,
+        updatedAt: company.updated_at,
+        employeeCount,
+        activeEmployeeCount,
+      };
+    });
+
+    return res.json({
+      stats: {
+        totalCompanies: companies.length,
+        activeCompanies: companies.filter((c) => c.status === 'active').length,
+        suspendedCompanies: companies.filter((c) => c.status === 'suspended').length,
+        pendingCompanies: companies.filter((c) => c.status === 'pending').length,
+        totalEmployees,
+        activeEmployees,
+      },
+      companies,
+    });
+  });
+
+  app.patch('/api/super-admin/companies/:id/status', requirePlatformSuperAdmin, (req, res) => {
+    const companyId = Number(req.params.id);
+    if (!Number.isSafeInteger(companyId) || companyId < 1) {
+      return res.status(400).json({ error: 'ID perusahaan tidak valid.' });
+    }
+    const parsed = z.object({ status: z.enum(['active', 'suspended']) }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Status perusahaan tidak valid.' });
+    const registry = getCompanyRegistryDb();
+    const result = registry.prepare(
+      'UPDATE companies SET status = ?, updated_at = ? WHERE id = ?',
+    ).run(parsed.data.status, getJakartaNow().iso, companyId);
+    if (Number(result.changes) === 0) return res.status(404).json({ error: 'Perusahaan tidak ditemukan.' });
+    const company = registry.prepare(
+      'SELECT id, name, slug, status, created_at, updated_at FROM companies WHERE id = ?',
+    ).get(companyId);
+    return res.json({ ok: true, company });
+  });
 
   // --- AUTH ---
   const loginSchema = z.object({
