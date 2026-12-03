@@ -2,16 +2,15 @@ FROM node:22-bookworm-slim
 
 WORKDIR /app
 
-ENV NODE_ENV=production
 ENV PORT=3000
 
-COPY package.json ./
-RUN npm install --no-audit --no-fund
+COPY package.json package-lock.json* ./
+RUN npm install --include=dev --no-audit --no-fund
 
 COPY . .
-
 RUN npm run build
 
-EXPOSE 3000
+ENV NODE_ENV=production
 
-CMD ["npx", "tsx", "server.ts"]
+EXPOSE 3000
+CMD ["npm", "start"]
