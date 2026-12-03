@@ -26,7 +26,7 @@ function AppContent() {
     testConnection();
   }, []);
 
-  if (window.location.pathname.replace(/\\/+$/, '') === '/super-admin') {
+  if (window.location.pathname === '/super-admin' || window.location.pathname === '/super-admin/') {
     return <SuperAdminWorkspace />;
   }
 
