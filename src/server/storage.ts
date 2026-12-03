@@ -4,7 +4,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { getCompanyContext } from './tenant-context.ts';
 
-const DATA_ROOT = path.resolve(process.cwd(), '.data');
+const DATA_ROOT = path.resolve(process.env.APP_DATA_DIR || path.resolve(process.cwd(), '.data'));
 function getPhotosDir(): string {
   const companyId = getCompanyContext();
   return companyId === 1

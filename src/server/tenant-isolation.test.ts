@@ -15,11 +15,12 @@ const dbs = ids.map((id, index) =>
 after(() => {
   for (let index = 0; index < ids.length; index += 1) {
     try { dbs[index].close(); } catch { /* already closed */ }
-    const file = path.resolve(process.cwd(), '.data', 'companies', `company-${ids[index]}.db`);
+    const dataDir = path.resolve(process.env.APP_DATA_DIR || path.resolve(process.cwd(), '.data'));
+    const file = path.resolve(dataDir, 'companies', `company-${ids[index]}.db`);
     for (const suffix of ['', '-wal', '-shm']) {
       fs.rmSync(file + suffix, { force: true });
     }
-    fs.rmSync(path.resolve(process.cwd(), '.data', 'companies', String(ids[index])), {
+    fs.rmSync(path.resolve(dataDir, 'companies', String(ids[index])), {
       recursive: true,
       force: true,
     });

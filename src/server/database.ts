@@ -11,7 +11,7 @@ import {
   generateSlipNumber,
 } from '../shared/payroll.ts';
 
-const DB_DIR = path.resolve(process.cwd(), '.data');
+const DB_DIR = path.resolve(process.env.APP_DATA_DIR || path.resolve(process.cwd(), '.data'));
 const DB_PATH = path.resolve(DB_DIR, 'nusakerja.db');
 const SCHEMA_PATH = path.resolve(process.cwd(), 'db', 'schema.sql');
 
