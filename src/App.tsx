@@ -3,6 +3,7 @@ import { AdminWorkspace } from './components/AdminWorkspace';
 import { EmployeeWorkspace } from './components/EmployeeWorkspace';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginView } from './components/LoginView';
+import { SuperAdminWorkspace } from './components/SuperAdminWorkspace';
 import {
   setAuthToken,
   type AuthSessionResponse,
@@ -24,6 +25,10 @@ function AppContent() {
   useEffect(() => {
     testConnection();
   }, []);
+
+  if (window.location.pathname.replace(/\\/+$/, '') === '/super-admin') {
+    return <SuperAdminWorkspace />;
+  }
 
   function handleAuthenticated(session: AuthSessionResponse) {
     setUser(session.user);
